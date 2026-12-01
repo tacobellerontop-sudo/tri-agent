@@ -1,0 +1,45 @@
+appId: com.triagent.app
+productName: tri-agent
+copyright: Copyright © 2024
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  - "!node_modules/**"
+
+asar: true
+asarUnpack:
+  - "node_modules/node-pty/**/*"
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  shortcutName: tri-agent
+
+mac:
+  icon: build/icon.icns
+  hardenedRuntime: false
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+
+linux:
+  icon: build/icon.png
+  target:
+    - target: AppImage
+      arch: [x64]
