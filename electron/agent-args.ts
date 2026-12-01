@@ -1,32 +1,35 @@
-// Pure helpers kept free of Electron / node-pty imports so they can be unit tested.
+// Pure helpers kept free of Electron / child_process imports so they can be unit tested.
 import { AGENT_PACKAGES, type AgentId } from './installer'
 
 export type { AgentId }
-
-const isWindows = process.platform === 'win32'
 
 export function isAgentId(id: string): id is AgentId {
   return Object.prototype.hasOwnProperty.call(AGENT_PACKAGES, id)
 }
 
 /**
- * What to hand to pty.spawn for a resolved executable. On Windows a .cmd/.bat
- * shim can't be started directly by ConPTY, so it runs through cmd.exe.
+ * Quote one argument for a cmd.exe command line. Arguments here are model
+ * names, session ids and paths: anything with a double quote is refused rather
+ * than risk cmd.exe reinterpreting it.
  */
-export function spawnTarget(
-  exePath: string,
-  args: string[],
-  windows = isWindows,
-  comspec = process.env.ComSpec || 'cmd.exe',
-): { file: string; args: string[] } {
-  if (windows && /\.(cmd|bat)$/i.test(exePath)) {
-    return { file: comspec, args: ['/d', '/c', exePath, ...args] }
-  }
-  return { file: exePath, args }
+export function quoteCmdArg(arg: string): string {
+  if (arg.includes('"')) throw new Error(`argument can't contain a double quote: ${arg}`)
+  return /^[A-Za-z0-9_\-+=.,:/\\@]+$/.test(arg) ? arg : `"${arg}"`
 }
 
-/** CLI arguments for an agent: `--model <m>` unless the model is "default", then any extras. */
-export function buildArgs(model: string, extra: string[] = []): string[] {
-  return [...(model && model !== 'default' ? ['--model', model] : []), ...extra]
+/**
+ * Arguments for `cmd.exe` (spawned with windowsVerbatimArguments) that run a
+ * .cmd/.bat shim. `/s /c "..."` makes cmd strip exactly the outer quotes, so
+ * a shim path with spaces survives.
+ */
+export function cmdShimArgs(exePath: string, args: string[]): string[] {
+  const line = [exePath, ...args].map(quoteCmdArg).join(' ')
+  return ['/d', '/s', '/c', `"${line}"`]
 }
 
+/** Split a growing stdout buffer into complete lines (LF only, CR stripped). */
+export function splitLines(buffer: string): { lines: string[]; rest: string } {
+  const parts = buffer.split('\n')
+  const rest = parts.pop() ?? ''
+  return { lines: parts.map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l)), rest }
+}

@@ -1,0 +1,161 @@
+// pi in RPC mode (`pi --mode rpc`): commands in, events out, as JSON lines.
+// pi has no tool-permission system, but extensions can ask the user to pick or
+// confirm something; those become permission cards.
+import { looksLikeAuthError } from '../../shared/chat'
+import { contentToText, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
+
+export class PiAdapter implements AgentAdapter {
+  private seq = 0
+  private newText = false
+  private newThinking = false
+  private dialogs = new Map<string, 'select' | 'confirm'>()
+
+  constructor(private opts: AdapterOptions, private io: AdapterIO) {}
+
+  args(): string[] {
+    const a = ['--mode', 'rpc']
+    if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
+    if (this.opts.resume) a.push('--session', this.opts.resume)
+    return a
+  }
+
+  start() {
+    // Learn the session file early so even an unanswered first prompt can be resumed.
+    this.command({ type: 'get_state' })
+  }
+
+  prompt(text: string) {
+    this.io.emit({ type: 'busy', busy: true })
+    this.command({ type: 'prompt', message: text })
+  }
+
+  interrupt() {
+    for (const id of [...this.dialogs.keys()]) this.answer(id, '__cancel')
+    this.command({ type: 'abort' })
+  }
+
+  answer(requestId: string, optionId: string) {
+    const kind = this.dialogs.get(requestId)
+    if (!kind) return
+    this.dialogs.delete(requestId)
+    if (optionId === '__cancel') {
+      this.io.write({ type: 'extension_ui_response', id: requestId, cancelled: true })
+      this.io.emit({ type: 'permission-resolved', requestId, choice: 'cancelled' })
+    } else if (kind === 'confirm') {
+      this.io.write({ type: 'extension_ui_response', id: requestId, confirmed: optionId === 'yes' })
+      this.io.emit({ type: 'permission-resolved', requestId, choice: optionId === 'yes' ? 'Yes' : 'No' })
+    } else {
+      this.io.write({ type: 'extension_ui_response', id: requestId, value: optionId })
+      this.io.emit({ type: 'permission-resolved', requestId, choice: optionId })
+    }
+  }
+
+  handle(msg: any) {
+    switch (msg?.type) {
+      case 'response':
+        if (msg.success === false) {
+          const text = String(msg.error ?? `pi rejected ${msg.command}`)
+          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+          if (msg.command === 'prompt') this.io.emit({ type: 'busy', busy: false })
+        } else if (msg.command === 'get_state') {
+          const id = msg.data?.sessionFile || msg.data?.sessionId
+          if (id) this.io.emit({ type: 'session', sessionId: String(id) })
+        }
+        return
+      case 'agent_start':
+        this.io.emit({ type: 'busy', busy: true })
+        return
+      case 'agent_end':
+        this.io.emit({ type: 'busy', busy: false })
+        this.command({ type: 'get_state' })
+        return
+      case 'message_update':
+        return this.onDelta(msg.assistantMessageEvent)
+      case 'message_end': {
+        const m = msg.message
+        if (m?.role !== 'assistant') return
+        if (m.stopReason === 'error') {
+          const text = String(m.errorMessage || 'pi hit an error')
+          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+        } else if (m.stopReason === 'aborted') {
+          this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
+        }
+        return
+      }
+      case 'tool_execution_start':
+        this.io.emit({ type: 'tool', toolId: msg.toolCallId, name: msg.toolName, input: msg.args, status: 'running' })
+        return
+      case 'tool_execution_update':
+        this.io.emit({ type: 'tool', toolId: msg.toolCallId, output: contentToText(msg.partialResult?.content) })
+        return
+      case 'tool_execution_end':
+        this.io.emit({
+          type: 'tool',
+          toolId: msg.toolCallId,
+          status: msg.isError ? 'error' : 'done',
+          output: contentToText(msg.result?.content),
+        })
+        return
+      case 'auto_retry_end':
+        if (msg.success === false && msg.finalError) {
+          const text = String(msg.finalError)
+          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+        }
+        return
+      case 'extension_ui_request':
+        return this.onDialog(msg)
+    }
+  }
+
+  private onDelta(ev: any) {
+    switch (ev?.type) {
+      case 'text_start': this.newText = true; return
+      case 'thinking_start': this.newThinking = true; return
+      case 'text_delta':
+        this.io.emit({ type: 'text', text: ev.delta ?? '', newBlock: this.newText })
+        this.newText = false
+        return
+      case 'thinking_delta':
+        this.io.emit({ type: 'thinking', text: ev.delta ?? '', newBlock: this.newThinking })
+        this.newThinking = false
+        return
+    }
+  }
+
+  private onDialog(msg: any) {
+    const id = String(msg.id)
+    if (msg.method === 'select' && Array.isArray(msg.options)) {
+      this.dialogs.set(id, 'select')
+      this.io.emit({
+        type: 'permission',
+        requestId: id,
+        title: String(msg.title ?? 'Choose an option'),
+        options: [
+          ...msg.options.map((o: unknown) => ({ id: String(o), label: String(o), kind: 'neutral' as const })),
+          { id: '__cancel', label: 'Cancel', kind: 'deny' as const },
+        ],
+      })
+    } else if (msg.method === 'confirm') {
+      this.dialogs.set(id, 'confirm')
+      this.io.emit({
+        type: 'permission',
+        requestId: id,
+        title: String(msg.title ?? 'Confirm'),
+        detail: msg.message ? String(msg.message) : undefined,
+        options: [
+          { id: 'yes', label: 'Yes', kind: 'allow' },
+          { id: 'no', label: 'No', kind: 'deny' },
+        ],
+      })
+    } else if (msg.method === 'input' || msg.method === 'editor') {
+      // Free-text dialogs aren't supported in chat yet: decline so pi carries on.
+      this.io.write({ type: 'extension_ui_response', id, cancelled: true })
+    } else if (msg.method === 'notify' && msg.message) {
+      this.io.emit({ type: 'notice', level: msg.notifyType === 'error' ? 'error' : 'info', text: String(msg.message) })
+    }
+  }
+
+  private command(cmd: Record<string, unknown>) {
+    this.io.write({ id: `tri-${++this.seq}`, ...cmd })
+  }
+}

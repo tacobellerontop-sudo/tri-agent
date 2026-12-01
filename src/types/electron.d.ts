@@ -1,3 +1,14 @@
+import type { ChatEvent, Conversation, ConversationMeta } from '../../shared/chat'
+
+declare global {
+
+interface OpenResult {
+  ok: boolean
+  error?: string
+  conversation?: Conversation
+  busy?: boolean
+}
+
 interface InstallResult {
   success: boolean
   error?: string
@@ -18,21 +29,20 @@ interface ElectronAPI {
   expandWindow:   () => Promise<void>
   collapseWindow: () => Promise<void>
 
-  // Agent
-  launchAgent: (config: {
-    agent: string
-    model: string
-    folder: string
-    args?: string[]
-    cols?: number
-    rows?: number
-  }) => Promise<{ ok: boolean; error?: string }>
-  attachPty:  ()                            => Promise<void>
-  sendInput:  (data: string)               => Promise<void>
-  resizePty:  (cols: number, rows: number) => Promise<void>
-  killAgent:  ()                            => Promise<void>
-  onPtyData:  (cb: (data: string) => void) => () => void
-  onPtyExit:  (cb: (code: number) => void) => () => void
+  // Chat
+  chatNew:       (cfg: { agent: string; model: string; folder: string }) => Promise<OpenResult>
+  chatOpen:      (id: string) => Promise<OpenResult>
+  chatSend:      (text: string) => Promise<void>
+  chatInterrupt: () => Promise<void>
+  chatAnswer:    (requestId: string, optionId: string) => Promise<void>
+  chatClose:     () => Promise<void>
+  chatLogin:     () => Promise<{ ok: boolean; error?: string }>
+  onChatEvent:   (cb: (payload: { conversationId: string; event: ChatEvent }) => void) => () => void
+
+  // History
+  historyList:      () => Promise<ConversationMeta[]>
+  historyDelete:    (id: string) => Promise<void>
+  onHistoryChanged: (cb: () => void) => () => void
 
   // Installer
   checkInstalls:   ()                   => Promise<Record<string, boolean>>
@@ -43,6 +53,10 @@ interface ElectronAPI {
   onInstallDone:   (cb: (r: InstallDoneEvent) => void)   => () => void
 }
 
-declare interface Window {
+interface Window {
   electronAPI: ElectronAPI
 }
+
+}
+
+export {}

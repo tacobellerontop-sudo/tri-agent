@@ -1,6 +1,10 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import { join } from 'path'
-import { AgentRunner, isAgentId } from './agent-runner'
+import { isAgentId } from './agent-args'
+import { ChatSession } from './chat-session'
+import { HistoryStore } from './history'
+import { LOGIN_HINT, openLoginConsole } from './login'
+import type { ChatEvent } from '../shared/chat'
 import {
   checkAllInstalled,
   checkInstalled,
@@ -16,7 +20,8 @@ const MAIN_DIST = join(process.env.APP_ROOT, 'dist-electron')
 const RENDERER_DIST = join(process.env.APP_ROOT, 'dist')
 
 let win: BrowserWindow | null = null
-let runner: AgentRunner | null = null
+let session: ChatSession | null = null
+let history: HistoryStore
 
 function createWindow() {
   win = new BrowserWindow({
@@ -33,6 +38,21 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  })
+
+  // Links in chat replies open in the system browser, never inside the app.
+  const openExternal = (url: string) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openExternal(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (e, url) => {
+    if (url !== win?.webContents.getURL()) {
+      e.preventDefault()
+      openExternal(url)
+    }
   })
 
   if (VITE_DEV_SERVER_URL) {
@@ -61,40 +81,88 @@ function setupIpc() {
 
   // Window resize animations
   ipcMain.handle('expand-window', () => {
-    win?.setSize(960, 700, true)
-    win?.center()
+    if (!win || win.isMaximized()) return
+    win.setSize(1120, 740, true)
+    win.center()
   })
 
   ipcMain.handle('collapse-window', () => {
-    win?.setSize(460, 560, true)
-    win?.center()
+    if (!win) return
+    if (win.isMaximized()) win.unmaximize()
+    win.setSize(460, 560, true)
+    win.center()
   })
 
-  // Agent control — inject userData so agent-runner can build sandbox paths
-  // Returns { ok, error } instead of throwing so the launcher can show the
-  // reason (e.g. the CLI isn't on PATH) rather than hanging on "launching...".
-  ipcMain.handle('launch-agent', async (_e, config: {
-    agent: string; model: string; folder: string; args?: string[]; cols?: number; rows?: number
-  }) => {
-    runner?.kill()
-    runner = null
-    if (!win) return { ok: false, error: 'no window' }
+  // ── Chat ───────────────────────────────────────────
+  // One conversation is open at a time. Its events stream to the renderer
+  // tagged with the conversation id, so a late event from a chat the user
+  // just left is ignored there.
+
+  const sendEvent = (conversationId: string) => (event: ChatEvent) => {
+    if (win && !win.isDestroyed()) win.webContents.send('chat-event', { conversationId, event })
+  }
+
+  const openSession = async (next: ChatSession) => {
+    session?.close()
+    session = next
     try {
-      const next = new AgentRunner(win, { ...config, userData: app.getPath('userData') })
       await next.start()
-      runner = next
-      return { ok: true }
+      return { ok: true as const, conversation: next.conv }
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      const error = err instanceof Error ? err.message : String(err)
+      // A past chat still opens read-only if its agent can't start.
+      return { ok: false as const, error, conversation: next.conv }
     }
+  }
+
+  ipcMain.handle('chat-new', async (_e, cfg: { agent: string; model: string; folder: string }) => {
+    if (!isAgentId(cfg?.agent)) return { ok: false, error: `unknown agent: ${cfg?.agent}` }
+    const now = Date.now()
+    const id = history.newId()
+    const next = new ChatSession(
+      {
+        meta: { id, agent: cfg.agent, model: cfg.model || 'default', folder: cfg.folder, title: 'New chat', createdAt: now, updatedAt: now },
+        items: [],
+      },
+      history,
+      app.getPath('userData'),
+      sendEvent(id),
+    )
+    const res = await openSession(next)
+    if (!res.ok) { session?.close(); session = null }
+    return res
   })
 
-  // The renderer's terminal is subscribed: replay output buffered since launch.
-  ipcMain.handle('attach-pty',  () => runner?.attach())
+  ipcMain.handle('chat-open', async (_e, id: string) => {
+    if (session?.id === id) return { ok: true, conversation: session.conv, busy: session.isBusy() }
+    const conv = history.load(id)
+    if (!conv) return { ok: false, error: 'That chat no longer exists.' }
+    return openSession(new ChatSession(conv, history, app.getPath('userData'), sendEvent(id)))
+  })
 
-  ipcMain.handle('send-input',  (_e, data: string)              => runner?.write(data))
-  ipcMain.handle('resize-pty',  (_e, cols: number, rows: number) => runner?.resize(cols, rows))
-  ipcMain.handle('kill-agent',  () => { runner?.kill(); runner = null })
+  ipcMain.handle('chat-send',       (_e, text: string) => session?.prompt(String(text ?? '')))
+  ipcMain.handle('chat-interrupt',  () => session?.interrupt())
+  ipcMain.handle('chat-answer',     (_e, requestId: string, optionId: string) => session?.answer(String(requestId), String(optionId)))
+  ipcMain.handle('chat-close',      () => { session?.close(); session = null })
+
+  ipcMain.handle('chat-login', async () => {
+    if (!session) return { ok: false, error: 'no chat open' }
+    const agent = session.conv.meta.agent
+    const res = await openLoginConsole(agent, app.getPath('userData'))
+    if (res.ok) {
+      session.markSignedIn()
+      session.notice('info', LOGIN_HINT[agent])
+    } else {
+      session.notice('error', res.error ?? 'Could not open the sign-in window.')
+    }
+    return res
+  })
+
+  ipcMain.handle('history-list',   () => history.list())
+  ipcMain.handle('history-delete', (_e, id: string) => {
+    if (session?.id === id) { session.close(); session = null }
+    history.delete(String(id))
+  })
 
   // ── Installer ──────────────────────────────────────
 
@@ -124,6 +192,9 @@ function setupIpc() {
 }
 
 app.whenReady().then(() => {
+  history = new HistoryStore(join(app.getPath('userData'), 'history'), () => {
+    if (win && !win.isDestroyed()) win.webContents.send('history-changed')
+  })
   setupIpc()
   createWindow()
 
@@ -134,7 +205,8 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   cancelInstall()
-  runner?.kill()
+  session?.close()
+  session = null
   if (process.platform !== 'darwin') app.quit()
   win = null
 })
