@@ -43,13 +43,6 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      # electron-builder rebuilds node-pty with a node-gyp that still imports distutils,
-      # which was removed in Python 3.12 (the runners' default).
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install deps
         run: npm ci
 
@@ -81,13 +74,6 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      # electron-builder rebuilds node-pty with a node-gyp that still imports distutils,
-      # which was removed in Python 3.12 (the runners' default).
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install deps
         run: npm ci
 
@@ -118,13 +104,6 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
-
-      # electron-builder rebuilds node-pty with a node-gyp that still imports distutils,
-      # which was removed in Python 3.12 (the runners' default).
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
       - name: Install deps
         run: npm ci
