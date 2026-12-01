@@ -73,7 +73,7 @@ function setupIpc() {
   // Agent control — inject userData so agent-runner can build sandbox paths
   // Returns { ok, error } instead of throwing so the launcher can show the
   // reason (e.g. the CLI isn't on PATH) rather than hanging on "launching...".
-  ipcMain.handle('launch-agent', (_e, config: {
+  ipcMain.handle('launch-agent', async (_e, config: {
     agent: string; model: string; folder: string; args?: string[]; cols?: number; rows?: number
   }) => {
     runner?.kill()
@@ -81,7 +81,7 @@ function setupIpc() {
     if (!win) return { ok: false, error: 'no window' }
     try {
       const next = new AgentRunner(win, { ...config, userData: app.getPath('userData') })
-      next.start()
+      await next.start()
       runner = next
       return { ok: true }
     } catch (err) {

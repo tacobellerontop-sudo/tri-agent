@@ -97,9 +97,14 @@ export default function Launcher({ onLaunch }: LauncherProps) {
     unsubData()
     unsubRef.current = null
 
-    if (result.success) {
+    // npm can exit 0 while the command still isn't findable, so verify.
+    const found = result.success && await window.electronAPI.checkInstall(id)
+    if (found) {
       setLogLines((l) => [...l, `\n✓ ${id} installed successfully\n`])
       setStatus((s) => ({ ...s, [id]: 'installed' }))
+    } else if (result.success) {
+      setLogLines((l) => [...l, `\n✗ npm finished but the ${id} command can't be found\n`])
+      setStatus((s) => ({ ...s, [id]: 'error' }))
     } else {
       setLogLines((l) => [...l, `\n✗ install failed: ${result.error ?? 'unknown error'}\n`])
       setStatus((s) => ({ ...s, [id]: 'error' }))

@@ -49,7 +49,7 @@ electron/
   main.ts          window, IPC handlers
   preload.ts       window.electronAPI bridge (contextIsolation on)
   agent-runner.ts  spawns the agent in a pty and streams it to the renderer
-  agent-args.ts    command / argument helpers (unit tested)
+  agent-args.ts    spawn / argument helpers (unit tested)
   installer.ts     install detection, npm install, sandbox env
 src/
   App.tsx          launcher ↔ terminal screens

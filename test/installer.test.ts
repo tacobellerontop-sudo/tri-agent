@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { AGENT_PACKAGES, buildSandboxEnv } from '../electron/installer'
+import { AGENT_PACKAGES, buildSandboxEnv, npmGlobalBinDir, pickWindowsExecutable } from '../electron/installer'
 
 let tmp: string
 let home: string
@@ -71,5 +71,27 @@ describe('buildSandboxEnv', () => {
 
   it('rejects unknown agents (no path traversal via the id)', () => {
     expect(() => buildSandboxEnv('../../etc' as never, userData, { HOME: home })).toThrow(/unknown agent/)
+  })
+})
+
+describe('pickWindowsExecutable', () => {
+  it('skips the extensionless sh shim and prefers .exe over .cmd', () => {
+    const where = 'C:\\npm\\claude\r\nC:\\npm\\claude.cmd\r\nC:\\Users\\U\\.local\\bin\\claude.exe\r\n'
+    expect(pickWindowsExecutable(where.split(/\r?\n/))).toBe('C:\\Users\\U\\.local\\bin\\claude.exe')
+  })
+
+  it('falls back to .cmd', () => {
+    expect(pickWindowsExecutable(['C:\\npm\\pi', 'C:\\npm\\pi.cmd', 'C:\\npm\\pi.ps1'])).toBe('C:\\npm\\pi.cmd')
+  })
+
+  it('returns null when nothing is runnable', () => {
+    expect(pickWindowsExecutable(['C:\\npm\\pi', 'C:\\npm\\pi.ps1', ''])).toBeNull()
+  })
+})
+
+describe('npmGlobalBinDir', () => {
+  it('is the prefix itself on Windows and prefix/bin elsewhere', () => {
+    expect(npmGlobalBinDir('C:\\Users\\U\\AppData\\Roaming\\npm', true)).toBe('C:\\Users\\U\\AppData\\Roaming\\npm')
+    expect(npmGlobalBinDir('/usr/local', false)).toBe(path.join('/usr/local', 'bin'))
   })
 })

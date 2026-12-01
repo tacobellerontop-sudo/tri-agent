@@ -1,7 +1,8 @@
 import type { BrowserWindow } from 'electron'
 import * as pty from 'node-pty'
-import { buildSandboxEnv } from './installer'
-import { buildArgs, commandFor, isAgentId } from './agent-args'
+import * as path from 'path'
+import { buildSandboxEnv, resolveCommand } from './installer'
+import { buildArgs, isAgentId, spawnTarget } from './agent-args'
 
 export { isAgentId }
 
@@ -25,11 +26,15 @@ export class AgentRunner {
 
   constructor(private win: BrowserWindow, private cfg: AgentConfig) {}
 
-  start() {
+  async start() {
     if (!isAgentId(this.cfg.agent)) throw new Error(`unknown agent: ${this.cfg.agent}`)
 
-    const cmd = commandFor(this.cfg.agent)
-    const args = buildArgs(this.cfg.model, this.cfg.args)
+    // Spawn by absolute path: ConPTY's own PATH lookup doesn't apply PATHEXT
+    // and only sees this process's PATH, which fails with "File not found".
+    const exe = await resolveCommand(this.cfg.agent)
+    if (!exe) throw new Error(`${this.cfg.agent} isn't installed or isn't on PATH`)
+    if (this.killed) return
+    const { file, args } = spawnTarget(exe, buildArgs(this.cfg.model, this.cfg.args))
 
     const cwd = this.cfg.folder
       || process.env.USERPROFILE
@@ -39,8 +44,11 @@ export class AgentRunner {
     // Build a sandboxed env: agent config/data goes to userData/sandbox/<agent>/
     // instead of the real home directory.
     const sandboxEnv = buildSandboxEnv(this.cfg.agent, this.cfg.userData)
+    // Make sure the agent's own directory is on PATH for anything it spawns.
+    const pathKey = Object.keys(sandboxEnv).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+    sandboxEnv[pathKey] = [path.dirname(exe), sandboxEnv[pathKey]].filter(Boolean).join(path.delimiter)
 
-    this.proc = pty.spawn(cmd, args, {
+    this.proc = pty.spawn(file, args, {
       name: 'xterm-256color',
       cols: this.cfg.cols ?? 120,
       rows: this.cfg.rows ?? 36,

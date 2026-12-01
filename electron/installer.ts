@@ -19,22 +19,62 @@ export type AgentId = keyof typeof AGENT_PACKAGES
 
 // ── Detection ────────────────────────────────────────
 
-export async function checkInstalled(agentId: AgentId): Promise<boolean> {
-  const { cmd } = AGENT_PACKAGES[agentId]
-  const which = isWindows ? 'where' : 'which'
-  try {
-    await execFileAsync(which, [cmd])
-    return true
-  } catch {
-    // Also check cmd variant on Windows
-    if (isWindows) {
-      try {
-        await execFileAsync('where', [`${cmd}.cmd`])
-        return true
-      } catch {}
-    }
-    return false
+/**
+ * From `where` output, pick the file Windows can actually launch.
+ * npm writes three shims per bin (`claude` for sh, `claude.cmd`, `claude.ps1`);
+ * only .exe/.cmd/.bat are runnable from a pty, and .exe is preferred.
+ */
+export function pickWindowsExecutable(candidates: string[]): string | null {
+  const clean = candidates.map((c) => c.trim()).filter(Boolean)
+  for (const ext of ['.exe', '.cmd', '.bat']) {
+    const hit = clean.find((c) => c.toLowerCase().endsWith(ext))
+    if (hit) return hit
   }
+  return null
+}
+
+/** Directory where `npm install -g` puts executables for a given npm prefix. */
+export function npmGlobalBinDir(prefix: string, windows = isWindows): string {
+  return windows ? prefix : path.join(prefix, 'bin')
+}
+
+let npmPrefixCache: Promise<string | null> | null = null
+
+function npmGlobalPrefix(): Promise<string | null> {
+  npmPrefixCache ??= execFileAsync(npm, ['prefix', '--global'], { shell: isWindows, timeout: 15000 })
+    .then(({ stdout }) => stdout.trim() || null)
+    .catch(() => null)
+  return npmPrefixCache
+}
+
+/**
+ * Absolute path of an agent's executable, or null if it isn't installed.
+ * Looks on PATH first, then in npm's global bin directory, which covers an
+ * install done from inside the app when that directory isn't on this
+ * process's PATH (e.g. PATH changed after the app started).
+ */
+export async function resolveCommand(agentId: AgentId): Promise<string | null> {
+  const { cmd } = AGENT_PACKAGES[agentId]
+  try {
+    const { stdout } = await execFileAsync(isWindows ? 'where' : 'which', [cmd])
+    const lines = stdout.split(/\r?\n/)
+    const found = isWindows ? pickWindowsExecutable(lines) : lines[0]?.trim()
+    if (found) return found
+  } catch {}
+
+  const prefix = await npmGlobalPrefix()
+  if (!prefix) return null
+  const dir = npmGlobalBinDir(prefix)
+  const names = isWindows ? [`${cmd}.exe`, `${cmd}.cmd`] : [cmd]
+  for (const name of names) {
+    const full = path.join(dir, name)
+    if (fs.existsSync(full)) return full
+  }
+  return null
+}
+
+export async function checkInstalled(agentId: AgentId): Promise<boolean> {
+  return (await resolveCommand(agentId)) !== null
 }
 
 export async function checkAllInstalled(): Promise<Record<AgentId, boolean>> {
