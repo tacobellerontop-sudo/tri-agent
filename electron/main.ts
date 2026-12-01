@@ -1,7 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'path'
 import { AgentRunner, isAgentId } from './agent-runner'
-import { loadShellPath } from './shell-path'
 import {
   checkAllInstalled,
   checkInstalled,
@@ -11,9 +10,6 @@ import {
 } from './installer'
 
 process.env.APP_ROOT = join(__dirname, '..')
-
-// Make CLIs installed via the user's shell profile visible to a GUI launch.
-loadShellPath()
 
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 const MAIN_DIST = join(process.env.APP_ROOT, 'dist-electron')

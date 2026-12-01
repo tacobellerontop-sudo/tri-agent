@@ -46,9 +46,6 @@ jobs:
       - name: Install deps
         run: npm ci
 
-      - name: Rebuild native modules for Electron
-        run: npx --yes @electron/rebuild
-
       - name: Build
         run: npm run build
         env:
@@ -61,71 +58,9 @@ jobs:
           path: release/*.exe
           if-no-files-found: warn
 
-  build-mac:
-    name: macOS
-    needs: check
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install deps
-        run: npm ci
-
-      - name: Rebuild native modules for Electron
-        run: npx --yes @electron/rebuild
-
-      - name: Build
-        run: npm run build
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload dmg
-        uses: actions/upload-artifact@v4
-        with:
-          name: tri-agent-mac
-          path: release/*.dmg
-          if-no-files-found: warn
-
-  build-linux:
-    name: Linux
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install deps
-        run: npm ci
-
-      - name: Rebuild native modules for Electron
-        run: npx --yes @electron/rebuild
-
-      - name: Build
-        run: npm run build
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload AppImage
-        uses: actions/upload-artifact@v4
-        with:
-          name: tri-agent-linux
-          path: release/*.AppImage
-          if-no-files-found: warn
-
   release:
     name: Release
-    needs: [build-windows, build-mac, build-linux]
+    needs: [build-windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -141,8 +76,6 @@ jobs:
         with:
           files: |
             artifacts/tri-agent-windows-installer/*.exe
-            artifacts/tri-agent-mac/*.dmg
-            artifacts/tri-agent-linux/*.AppImage
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

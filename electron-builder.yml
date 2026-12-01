@@ -2,8 +2,7 @@ appId: com.triagent.app
 productName: tri-agent
 copyright: Copyright © 2026
 
-# Custom icons: add build/icon.ico, build/icon.icns, build/icon.png and set
-# `icon:` under win/mac/linux. Until then electron-builder uses its default icon.
+# Custom icon: add build/icon.ico and set `icon: build/icon.ico` under win. Until then electron-builder uses its default icon.
 
 directories:
   output: release
@@ -35,13 +34,3 @@ nsis:
   deleteAppDataOnUninstall: false
   shortcutName: tri-agent
 
-mac:
-  hardenedRuntime: false
-  target:
-    - target: dmg
-      arch: [x64, arm64]
-
-linux:
-  target:
-    - target: AppImage
-      arch: [x64]

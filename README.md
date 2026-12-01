@@ -1,6 +1,6 @@
 # tri-agent
 
-A small desktop harness for CLI coding agents. Pick an agent, a model and a
+A small Windows desktop harness for CLI coding agents. Pick an agent, a model and a
 project folder, and tri-agent runs the agent in a real terminal (xterm.js +
 node-pty) inside an Electron window.
 
@@ -24,9 +24,7 @@ separate from your real home directory and from the other agents. Your
 means you sign in to each agent once inside tri-agent, separately from any
 install you use in a normal terminal.
 
-`<userData>` is Electron's per-user app data folder, for example
-`%APPDATA%\tri-agent` on Windows or `~/Library/Application Support/tri-agent`
-on macOS.
+`<userData>` is Electron's per-user app data folder, `%APPDATA%\tri-agent`.
 
 ## Development
 
@@ -40,8 +38,9 @@ npm test           # unit tests (vitest)
 npm run build      # typecheck, bundle, and package with electron-builder
 ```
 
-Packaged builds land in `release/` (NSIS + portable on Windows, dmg on macOS,
-AppImage on Linux).
+Packaged builds land in `release/` (NSIS installer and portable `.exe`).
+tri-agent targets Windows only; `npm run dev` and the unit tests also run on
+macOS/Linux for development, but no installers are built for them.
 
 ## Layout
 
@@ -52,7 +51,6 @@ electron/
   agent-runner.ts  spawns the agent in a pty and streams it to the renderer
   agent-args.ts    command / argument helpers (unit tested)
   installer.ts     install detection, npm install, sandbox env
-  shell-path.ts    picks up the login shell's PATH for GUI launches
 src/
   App.tsx          launcher ↔ terminal screens
   components/      Launcher, Chat (terminal), TitleBar
@@ -62,5 +60,5 @@ test/              vitest unit tests for the main-process helpers
 ## CI and releases
 
 `.github/workflows/build.yml` typechecks and tests on every push and pull
-request, then builds installers for Windows, macOS and Linux. Pushing a tag
-like `v0.2.0` also publishes a GitHub Release with the installers attached.
+request, then builds the Windows installers. Pushing a tag like `v0.2.0` also
+publishes a GitHub Release with them attached.
