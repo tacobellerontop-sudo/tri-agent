@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'path'
-import { AgentRunner } from './agent-runner'
+import { AgentRunner, isAgentId } from './agent-runner'
+import { loadShellPath } from './shell-path'
 import {
   checkAllInstalled,
   checkInstalled,
@@ -10,6 +11,9 @@ import {
 } from './installer'
 
 process.env.APP_ROOT = join(__dirname, '..')
+
+// Make CLIs installed via the user's shell profile visible to a GUI launch.
+loadShellPath()
 
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 const MAIN_DIST = join(process.env.APP_ROOT, 'dist-electron')
@@ -71,13 +75,26 @@ function setupIpc() {
   })
 
   // Agent control — inject userData so agent-runner can build sandbox paths
+  // Returns { ok, error } instead of throwing so the launcher can show the
+  // reason (e.g. the CLI isn't on PATH) rather than hanging on "launching...".
   ipcMain.handle('launch-agent', (_e, config: {
-    agent: string; model: string; folder: string; args?: string[]
+    agent: string; model: string; folder: string; args?: string[]; cols?: number; rows?: number
   }) => {
     runner?.kill()
-    runner = new AgentRunner(win!, { ...config, userData: app.getPath('userData') })
-    runner.start()
+    runner = null
+    if (!win) return { ok: false, error: 'no window' }
+    try {
+      const next = new AgentRunner(win, { ...config, userData: app.getPath('userData') })
+      next.start()
+      runner = next
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
+
+  // The renderer's terminal is subscribed: replay output buffered since launch.
+  ipcMain.handle('attach-pty',  () => runner?.attach())
 
   ipcMain.handle('send-input',  (_e, data: string)              => runner?.write(data))
   ipcMain.handle('resize-pty',  (_e, cols: number, rows: number) => runner?.resize(cols, rows))
@@ -89,10 +106,12 @@ function setupIpc() {
   ipcMain.handle('check-installs', () => checkAllInstalled())
 
   // Re-check a single agent (called after install completes)
-  ipcMain.handle('check-install', (_e, agentId: AgentId) => checkInstalled(agentId))
+  ipcMain.handle('check-install', (_e, agentId: AgentId) =>
+    isAgentId(agentId) ? checkInstalled(agentId) : false)
 
   // Stream install progress back via events; resolves when install is done
   ipcMain.handle('install-agent', (_e, agentId: AgentId) => {
+    if (!isAgentId(agentId)) return { success: false, error: `unknown agent: ${agentId}` }
     return new Promise<{ success: boolean; error?: string }>((resolve) => {
       installAgent(
         agentId,

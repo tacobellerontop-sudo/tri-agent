@@ -10,26 +10,28 @@ const AGENTS = [
     icon: '◈',
     name: 'claude',
     desc: 'claude code',
-    models: ['claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'],
+    // Claude Code accepts aliases that track the latest model of each tier.
+    models: ['default', 'opus', 'sonnet', 'haiku'],
   },
   {
     id: 'opencode' as AgentId,
     icon: '◉',
     name: 'opencode',
     desc: 'opencode',
-    models: ['claude-sonnet-4-5', 'gpt-4o', 'gpt-4o-mini', 'gemini-2.0-flash'],
+    // opencode expects provider/model ids; "default" uses opencode's own config.
+    models: ['default', 'anthropic/claude-sonnet-4-5', 'openai/gpt-4o', 'google/gemini-2.0-flash'],
   },
   {
     id: 'pi' as AgentId,
     icon: '◎',
     name: 'pi',
-    desc: 'oh-my-pi',
+    desc: 'pi coding agent',
     models: ['default'],
   },
 ]
 
 interface LauncherProps {
-  onLaunch: (config: AgentConfig) => Promise<void>
+  onLaunch: (config: AgentConfig) => Promise<string | null>
 }
 
 export default function Launcher({ onLaunch }: LauncherProps) {
@@ -37,6 +39,7 @@ export default function Launcher({ onLaunch }: LauncherProps) {
   const [model,    setModel]    = useState(AGENTS[0].models[0])
   const [folder,   setFolder]   = useState('')
   const [busy,     setBusy]     = useState(false)
+  const [launchError, setLaunchError] = useState<string | null>(null)
 
   // Install state
   const [status,    setStatus]    = useState<Record<AgentId, InstallStatus>>({
@@ -68,6 +71,7 @@ export default function Launcher({ onLaunch }: LauncherProps) {
 
   const selectAgent = (id: AgentId) => {
     setAgentId(id)
+    setLaunchError(null)
     setModel(AGENTS.find((a) => a.id === id)!.models[0])
   }
 
@@ -111,7 +115,12 @@ export default function Launcher({ onLaunch }: LauncherProps) {
   const launch = async () => {
     if (!folder || busy) return
     setBusy(true)
-    await onLaunch({ agent: agentId, model, folder })
+    setLaunchError(null)
+    const err = await onLaunch({ agent: agentId, model, folder })
+    if (err) {
+      setLaunchError(err)
+      setBusy(false)
+    }
   }
 
   const selectedAgent = AGENTS.find((a) => a.id === agentId)!
@@ -217,6 +226,12 @@ export default function Launcher({ onLaunch }: LauncherProps) {
             </div>
             <button className="folder-btn" onClick={pickFolder}>browse</button>
           </div>
+        </div>
+      )}
+
+      {!showLog && launchError && (
+        <div className="install-banner launch-error" role="alert">
+          <span className="install-banner-text">couldn't start {agentId}: {launchError}</span>
         </div>
       )}
 

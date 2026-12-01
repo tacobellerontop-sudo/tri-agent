@@ -15,11 +15,14 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('launcher')
   const [config, setConfig] = useState<AgentConfig | null>(null)
 
-  const handleLaunch = useCallback(async (cfg: AgentConfig) => {
+  // Resolves to an error message if the agent couldn't start, else null.
+  const handleLaunch = useCallback(async (cfg: AgentConfig): Promise<string | null> => {
+    const res = await window.electronAPI.launchAgent(cfg)
+    if (!res.ok) return res.error ?? 'failed to start agent'
     setConfig(cfg)
     await window.electronAPI.expandWindow()
-    await window.electronAPI.launchAgent(cfg)
     setScreen('chat')
+    return null
   }, [])
 
   const handleExit = useCallback(async () => {

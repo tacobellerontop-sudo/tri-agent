@@ -11,8 +11,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Agent
   launchAgent: (config: {
-    agent: string; model: string; folder: string; args?: string[]
-  }) => ipcRenderer.invoke('launch-agent', config),
+    agent: string; model: string; folder: string; args?: string[]; cols?: number; rows?: number
+  }) => ipcRenderer.invoke('launch-agent', config) as Promise<{ ok: boolean; error?: string }>,
+
+  attachPty:  ()                            => ipcRenderer.invoke('attach-pty'),
 
   sendInput:  (data: string)               => ipcRenderer.invoke('send-input', data),
   resizePty:  (cols: number, rows: number) => ipcRenderer.invoke('resize-pty', cols, rows),

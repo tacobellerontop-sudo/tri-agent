@@ -75,6 +75,10 @@ export default function Chat({ config }: ChatProps) {
     const obs = new ResizeObserver(() => fit.fit())
     obs.observe(el)
 
+    // Now that we're listening, ask main to replay anything the agent printed
+    // before this component mounted.
+    window.electronAPI.attachPty()
+
     return () => {
       unsubData()
       unsubExit()

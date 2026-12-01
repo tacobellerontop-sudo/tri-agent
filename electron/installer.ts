@@ -7,10 +7,12 @@ const execFileAsync = promisify(execFile)
 const isWindows = process.platform === 'win32'
 const npm = isWindows ? 'npm.cmd' : 'npm'
 
+// `pkg` is what we `npm install -g`; `cmd` is the binary that package puts on PATH.
+// The two must agree, otherwise install "succeeds" but detection never sees it.
 export const AGENT_PACKAGES = {
-  claude:   { pkg: '@anthropic-ai/claude-code', cmd: 'claude'   },
-  opencode: { pkg: 'opencode',                   cmd: 'opencode' },
-  pi:       { pkg: 'oh-my-pi',                   cmd: 'pi'       },
+  claude:   { pkg: '@anthropic-ai/claude-code',     cmd: 'claude'   },
+  opencode: { pkg: 'opencode-ai',                   cmd: 'opencode' },
+  pi:       { pkg: '@mariozechner/pi-coding-agent', cmd: 'pi'       },
 } as const
 
 export type AgentId = keyof typeof AGENT_PACKAGES
@@ -55,9 +57,12 @@ export function installAgent(
 ): () => void {
   const { pkg } = AGENT_PACKAGES[agentId]
 
+  // Since Node 20.12.2 / 18.20.2 (CVE-2024-27980), spawning a .cmd/.bat file on
+  // Windows without a shell throws EINVAL, so npm.cmd needs shell: true there.
+  // The arguments are fixed constants from AGENT_PACKAGES, so this is safe.
   activeInstall = spawn(npm, ['install', '--global', pkg], {
     stdio: 'pipe',
-    shell: false,
+    shell: isWindows,
   })
 
   activeInstall.stdout?.on('data', (d: Buffer) => onData(d.toString()))
@@ -86,8 +91,13 @@ export function cancelInstall() {
 
 // ── Sandbox ──────────────────────────────────────────
 
-export function buildSandboxEnv(agentId: AgentId, userData: string): NodeJS.ProcessEnv {
-  const realHome = process.env.USERPROFILE || process.env.HOME || ''
+export function buildSandboxEnv(
+  agentId: AgentId,
+  userData: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (!(agentId in AGENT_PACKAGES)) throw new Error(`unknown agent: ${agentId}`)
+  const realHome = baseEnv.USERPROFILE || baseEnv.HOME || ''
   const sandboxDir = path.join(userData, 'sandbox', agentId)
 
   fs.mkdirSync(sandboxDir, { recursive: true })
@@ -104,14 +114,15 @@ export function buildSandboxEnv(agentId: AgentId, userData: string): NodeJS.Proc
   const sandboxSsh = path.join(sandboxDir, '.ssh')
   if (realHome && fs.existsSync(realSsh) && !fs.existsSync(sandboxSsh)) {
     try {
-      fs.symlinkSync(realSsh, sandboxSsh, 'junction') // junction = no admin needed on Windows
+      // junction = no admin needed on Windows; the type argument is ignored elsewhere
+      fs.symlinkSync(realSsh, sandboxSsh, isWindows ? 'junction' : 'dir')
     } catch {
       // If symlink fails (permissions), leave it — git will fall back to SSH agent
     }
   }
 
   return {
-    ...process.env,
+    ...baseEnv,
     // Redirect home — agents write .claude/.opencode/.pi etc here instead of real home
     HOME:        sandboxDir,
     USERPROFILE: sandboxDir,
