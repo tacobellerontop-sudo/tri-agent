@@ -5,8 +5,9 @@ on:
     branches: [main]
     tags:
       - 'v*'
+  # Every PR, including ones stacked on another PR's branch, gets a Windows
+  # installer artifact to try.
   pull_request:
-    branches: [main]
 
 jobs:
   check:
@@ -55,7 +56,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tri-agent-windows-installer
-          path: release/*.exe
+          # latest.yml and the blockmap are what in-app updates read.
+          path: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/latest.yml
           if-no-files-found: warn
 
   release:
@@ -76,6 +81,8 @@ jobs:
         with:
           files: |
             artifacts/tri-agent-windows-installer/*.exe
+            artifacts/tri-agent-windows-installer/*.blockmap
+            artifacts/tri-agent-windows-installer/latest.yml
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

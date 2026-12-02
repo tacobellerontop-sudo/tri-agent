@@ -3,7 +3,7 @@
 // sandboxed home, so the credentials land where the chat process looks.
 import { spawn } from 'child_process'
 import type { AgentId } from '../shared/chat'
-import { resolveCommand } from './installer'
+import { resolveAgent } from './deps'
 import { quoteCmdArg } from './agent-args'
 import { agentEnv } from './agents/runner'
 
@@ -20,9 +20,10 @@ export const LOGIN_HINT: Record<AgentId, string> = {
 }
 
 export async function openLoginConsole(agent: AgentId, userData: string): Promise<{ ok: boolean; error?: string }> {
-  const exe = await resolveCommand(agent)
-  if (!exe) return { ok: false, error: `${agent} isn't installed` }
-  const env = agentEnv(agent, userData, exe)
+  const resolved = await resolveAgent(agent)
+  if (!resolved) return { ok: false, error: `${agent} isn't installed` }
+  const exe = resolved.exe
+  const env = agentEnv(agent, userData, resolved)
   const cwd = env.USERPROFILE || env.HOME || undefined
 
   if (process.platform !== 'win32') {

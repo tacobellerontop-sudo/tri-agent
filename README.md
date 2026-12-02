@@ -13,8 +13,76 @@ Supported agents:
 | opencode | `opencode-ai`                   | `opencode` |
 | pi       | `@mariozechner/pi-coding-agent` | `pi`       |
 
-If an agent isn't on your `PATH`, the launcher offers to install it with
-`npm install --global`.
+tri-agent uses agents you already have, and can install private copies of
+the ones you don't. See [Dependencies](#dependencies).
+
+## Dependencies
+
+tri-agent's dependencies are the agent CLIs and the developer tools the agents
+use: **Node.js + npm**, **Git**, **Python** and **Rust**. Each one can come
+from one of two places, and the launcher shows which is in use and lets you
+switch (the agent's "source" toggle, and "manage tools" for the rest):
+
+- **this pc**: an install tri-agent found on your machine. It looks on `PATH`
+  and in each tool's usual install folders: `~\.local\bin` (Claude Code's
+  native installer), `~\.opencode\bin`, npm's global folder, scoop, pnpm,
+  Volta, bun, `Program Files\nodejs`, nvm-windows, `Program Files\Git`,
+  `Programs\Python\Python3*`, `~\.cargo\bin`. Each candidate is run with
+  `--version` to make sure it works (the Microsoft Store `python.exe` stub is
+  skipped, and Node.js must be 18+).
+- **tri-agent copy**: a private install under `%LOCALAPPDATA%\tri-agent\deps`:
+
+  | Folder | What | From |
+  | --- | --- | --- |
+  | `node\` | Node.js LTS with npm | nodejs.org zip, checked against `SHASUMS256.txt` |
+  | `npm\`, `npm-cache\` | agent CLIs (`npm install --global --prefix deps\npm`) and npm's cache | npm |
+  | `git\` | MinGit (Windows only) | git-for-windows GitHub release, checked against GitHub's sha256 digest |
+  | `uv\`, `python\`, `uv-cache\`, `pip-cache\` | uv, and a CPython it installs | uv GitHub release + `.sha256` |
+  | `rust\rustup\`, `rust\cargo\` | stable Rust (minimal profile), with `RUSTUP_HOME`/`CARGO_HOME` here | `rustup-init` from static.rust-lang.org + `.sha256` |
+
+  Nothing is added to `PATH`, the registry, your global npm folder or your
+  home folder. When an agent runs, tri-agent puts the chosen tools first on
+  that process's `PATH` and points their caches and homes (`npm_config_cache`,
+  `CARGO_HOME`, `RUSTUP_HOME`, `UV_*`, `PIP_CACHE_DIR`) at the deps folder, so
+  what the agent installs with them stays there too.
+
+By default tri-agent uses what it finds on the machine and falls back to its
+own copy. Installing an agent when there's no usable Node.js fetches a private
+Node.js first. Your picks are saved in `deps\settings.json`. Rust on Windows
+also needs the Visual Studio C++ Build Tools for linking, which tri-agent
+doesn't install.
+
+### Git sign-in
+
+Under **tools → git sign-in** you can sign the agents in to GitHub with a
+token (the "create one" link opens GitHub's token page with `repo`,
+`workflow` and `read:org` pre-ticked). tri-agent checks the token with
+GitHub and stores it in `%APPDATA%\tri-agent\git\github.json`, encrypted
+with Windows DPAPI via Electron's `safeStorage`.
+
+Your git config and Windows Credential Manager are never touched. Each agent
+process gets the sign-in through its environment only:
+
+- `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` set the commit
+  identity (your GitHub name and `id+login@users.noreply.github.com`) and a
+  credential helper for `https://github.com`. The helper first clears the
+  helpers from your system/global config, so Git Credential Manager is
+  neither asked nor told to save the token, and then answers with the token.
+- `GH_TOKEN`, so the GitHub CLI works too.
+
+Other hosts keep using your normal git credentials. Signing out deletes the
+file, and uninstalling removes it with the rest of tri-agent's data. Chats
+that are already running keep the sign-in they started with.
+
+### Uninstalling
+
+The uninstaller removes `%LOCALAPPDATA%\tri-agent\deps` and
+`%APPDATA%\tri-agent` (chat history and each agent's sandboxed home with its
+sign-ins); see `build/installer.nsh`. It unlinks the sandboxes' `.ssh`
+junctions first so your real keys are never touched, and does nothing during
+auto-updates. Tools and CLIs it found on your machine are left alone. The
+portable `.exe` has no uninstaller: delete those two folders by hand ("open
+tri-agent's folder" under "manage tools" opens the first).
 
 ## How each agent is driven
 
@@ -89,8 +157,11 @@ macOS/Linux for development, but no installers are built for them.
 ## Layout
 
 ```
+build/
+  installer.nsh    NSIS uninstall step that removes tri-agent's deps folder safely
 shared/
   chat.ts          chat event/item types and the transcript reducer (main + renderer)
+  deps.ts          dependency report types (main + renderer)
 electron/
   main.ts          window, IPC handlers
   preload.ts       window.electronAPI bridge (contextIsolation on)
@@ -99,7 +170,14 @@ electron/
   history.ts       conversation storage
   login.ts         sign-in console window
   agent-args.ts    cmd.exe quoting and line-splitting helpers (unit tested)
-  installer.ts     install detection, npm install, sandbox env
+  packages.ts      agent ids, npm packages and commands
+  deps.ts          system vs tri-agent copies of tools and CLIs, settings, agent env
+  tools.ts         Node.js, Git, Python, Rust: detection and private installs
+  fetcher.ts       verified downloads, unpacking, running installers
+  probe.ts         PATH lookups and version probes
+  git-env.ts       env that signs an agent's git/gh in to GitHub (unit tested with real git)
+  git-account.ts   GitHub token check and encrypted storage
+  installer.ts     installs a CLI into tri-agent's folder, sandbox env
 src/
   App.tsx          launcher ↔ chat screens
   components/      Launcher, ChatView, ToolCard, ModelPicker, UsageMeter, Sidebar, TitleBar
@@ -107,8 +185,19 @@ src/
 test/              vitest unit tests (adapters are tested with recorded protocol messages)
 ```
 
+## Updates
+
+Installed copies check this repo's GitHub Releases at startup and every 4
+hours (electron-updater reads the release's `latest.yml`). A new version
+downloads in the background, the title bar shows "restart to update", and it
+also installs on the next quit. Updating keeps your tools, chats and
+sign-ins. The portable `.exe` can't update itself: it shows "vX available"
+and opens the release page.
+
 ## CI and releases
 
 `.github/workflows/build.yml` typechecks and tests on every push and pull
 request, then builds the Windows installers. Pushing a tag like `v0.2.0` also
-publishes a GitHub Release with them attached.
+publishes a GitHub Release with them attached, plus the `latest.yml` and
+blockmap that in-app updates use. Bump `version` in `package.json` to match
+the tag.

@@ -1,4 +1,6 @@
 import type { ChatEvent, Conversation, ConversationMeta, ModelOption, UsageInfo } from '../../shared/chat'
+import type { DepsReport, SourcePref } from '../../shared/deps'
+import type { UpdateStatus } from '../../shared/update'
 
 declare global {
 
@@ -7,6 +9,12 @@ interface OpenResult {
   error?: string
   conversation?: Conversation
   busy?: boolean
+}
+
+interface GitIdentity {
+  login: string
+  name?: string
+  email?: string
 }
 
 interface ChatState {
@@ -64,6 +72,24 @@ interface ElectronAPI {
   cancelInstall:   ()                   => Promise<void>
   onInstallData:   (cb: (chunk: string) => void)         => () => void
   onInstallDone:   (cb: (r: InstallDoneEvent) => void)   => () => void
+
+  // Dependencies
+  depsReport:     () => Promise<DepsReport>
+  depsSetSource:  (target: string, pref: SourcePref) => Promise<DepsReport>
+  depsOpenFolder: () => Promise<string>
+  installTool:    (toolId: string) => Promise<InstallResult>
+
+  // Updates
+  updateStatus:   () => Promise<UpdateStatus>
+  updateCheck:    () => Promise<void>
+  updateApply:    () => Promise<void>
+  onUpdateStatus: (cb: (s: UpdateStatus) => void) => () => void
+
+  // Git sign-in
+  gitAccount:      () => Promise<GitIdentity | null>
+  gitSignIn:       (token: string) => Promise<{ ok: boolean; error?: string; account?: GitIdentity }>
+  gitSignOut:      () => Promise<void>
+  gitNewTokenPage: () => Promise<void>
 }
 
 interface Window {

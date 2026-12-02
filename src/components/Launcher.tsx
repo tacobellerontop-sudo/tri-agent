@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import type { AgentConfig } from '../App'
+import { TOOL_IDS, type DepStatus, type DepsReport, type Source, type ToolId, type ToolStatus } from '../../shared/deps'
 
 type AgentId = 'claude' | 'opencode' | 'pi'
 type InstallStatus = 'checking' | 'installed' | 'missing' | 'installing' | 'error'
@@ -43,26 +44,49 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const [busy,     setBusy]     = useState(false)
   const [launchError, setLaunchError] = useState<string | null>(null)
 
-  // Install state
-  const [status,    setStatus]    = useState<Record<AgentId, InstallStatus>>({
-    claude: 'checking', opencode: 'checking', pi: 'checking',
-  })
+  // Where each agent (and Node.js) comes from: this PC, or tri-agent's own copy
+  const [deps,      setDeps]      = useState<DepsReport | null>(null)
+  const [failed,    setFailed]    = useState<Partial<Record<AgentId, boolean>>>({})
   const [showLog,   setShowLog]   = useState(false)
   const [logLines,  setLogLines]  = useState<string[]>([])
   const [installing, setInstalling] = useState<AgentId | null>(null)
+  const [installingTool, setInstallingTool] = useState<ToolId | null>(null)
+  const [showTools, setShowTools] = useState(false)
   const logRef = useRef<HTMLDivElement>(null)
   const unsubRef = useRef<(() => void) | null>(null)
 
-  // Check all installs on mount
-  useEffect(() => {
-    window.electronAPI.checkInstalls().then((results) => {
-      setStatus({
-        claude:   results.claude   ? 'installed' : 'missing',
-        opencode: results.opencode ? 'installed' : 'missing',
-        pi:       results.pi       ? 'installed' : 'missing',
-      })
-    })
+  const [depsError, setDepsError] = useState<string | null>(null)
+  const refreshDeps = useCallback(async () => {
+    try {
+      const r = await window.electronAPI.depsReport()
+      setDeps(r)
+      setDepsError(null)
+      return r
+    } catch (err) {
+      setDepsError(err instanceof Error ? err.message : String(err))
+      throw err
+    }
   }, [])
+
+  // Look for installed agents on mount
+  useEffect(() => { refreshDeps().catch(() => {}) }, [refreshDeps])
+
+  const statusOf = (id: AgentId): InstallStatus => {
+    if (installing === id) return 'installing'
+    if (!deps) return 'checking'
+    if (deps.agents[id].active) return 'installed'
+    return failed[id] ? 'error' : 'missing'
+  }
+  const status = {
+    claude: statusOf('claude'), opencode: statusOf('opencode'), pi: statusOf('pi'),
+  } as Record<AgentId, InstallStatus>
+
+  const anyInstalling = installing !== null || installingTool !== null
+  const hideMain = showLog || showTools
+
+  const setSource = async (target: AgentId | ToolId, source: Source) => {
+    setDeps(await window.electronAPI.depsSetSource(target, source))
+  }
 
   // Scroll log to bottom on new lines
   useEffect(() => {
@@ -85,8 +109,8 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const startInstall = async (id: AgentId) => {
     setInstalling(id)
     setShowLog(true)
-    setLogLines([`installing ${id}...\n`])
-    setStatus((s) => ({ ...s, [id]: 'installing' }))
+    setLogLines([`installing a private copy of ${id} for tri-agent...\n`])
+    setFailed((f) => ({ ...f, [id]: false }))
 
     // Stream install output
     const unsubData = window.electronAPI.onInstallData((chunk) => {
@@ -100,18 +124,43 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
     unsubRef.current = null
 
     // npm can exit 0 while the command still isn't findable, so verify.
-    const found = result.success && await window.electronAPI.checkInstall(id)
+    let report = await refreshDeps()
+    const found = result.success && !!report.agents[id].app
     if (found) {
-      setLogLines((l) => [...l, `\n✓ ${id} installed successfully\n`])
-      setStatus((s) => ({ ...s, [id]: 'installed' }))
+      // Use the copy that was just installed.
+      if (report.agents[id].active !== 'app') report = await window.electronAPI.depsSetSource(id, 'app')
+      setDeps(report)
+      setLogLines((l) => [...l, `\n✓ ${id} installed in tri-agent's folder\n`])
     } else if (result.success) {
       setLogLines((l) => [...l, `\n✗ npm finished but the ${id} command can't be found\n`])
-      setStatus((s) => ({ ...s, [id]: 'error' }))
+      setFailed((f) => ({ ...f, [id]: true }))
     } else {
       setLogLines((l) => [...l, `\n✗ install failed: ${result.error ?? 'unknown error'}\n`])
-      setStatus((s) => ({ ...s, [id]: 'error' }))
+      setFailed((f) => ({ ...f, [id]: true }))
     }
     setInstalling(null)
+  }
+
+  const startToolInstall = async (id: ToolId) => {
+    const name = deps?.tools[id].name ?? id
+    setInstallingTool(id)
+    setShowLog(true)
+    setLogLines([`installing a private copy of ${name} for tri-agent...\n`])
+    const unsubData = window.electronAPI.onInstallData((chunk) => setLogLines((l) => [...l, chunk]))
+    unsubRef.current = unsubData
+    const result = await window.electronAPI.installTool(id)
+    unsubData()
+    unsubRef.current = null
+
+    let report = await refreshDeps()
+    if (result.success && report.tools[id].app) {
+      if (report.tools[id].active !== 'app') report = await window.electronAPI.depsSetSource(id, 'app')
+      setDeps(report)
+      setLogLines((l) => [...l, `\n✓ ${name} installed in tri-agent's folder\n`])
+    } else {
+      setLogLines((l) => [...l, `\n✗ install failed: ${result.error ?? `${name} can't be found after installing`}\n`])
+    }
+    setInstallingTool(null)
   }
 
   const dismissLog = () => {
@@ -132,17 +181,35 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
 
   const selectedAgent = AGENTS.find((a) => a.id === agentId)!
   const selectedStatus = status[agentId]
+  const selectedDeps = deps?.agents[agentId]
   const canLaunch = !!folder && !busy && selectedStatus === 'installed'
 
   return (
     <div className="launcher">
       <div className="launcher-header">
-        <h1 className="launcher-title">tri-agent</h1>
+        <div className="launcher-header-row">
+          <h1 className="launcher-title">tri-agent</h1>
+          <button
+            className={`tools-btn ${showTools ? 'on' : ''}`}
+            onClick={() => { setShowTools((v) => !v); setShowLog(false) }}
+            disabled={anyInstalling}
+            title="Node.js/npm, Git, Python, Rust"
+          >
+            tools
+          </button>
+        </div>
         <p className="launcher-subtitle">pick an agent and start building</p>
       </div>
 
+      {depsError && !showLog && (
+        <div className="install-banner launch-error" role="alert">
+          <span className="install-banner-text">couldn't check what's installed: {depsError}</span>
+          <button className="install-banner-btn cancel" onClick={() => refreshDeps().catch(() => {})}>retry</button>
+        </div>
+      )}
+
       {/* Agent grid */}
-      <div className="launcher-section">
+      {!showTools && <div className="launcher-section">
         <span className="launcher-label">agent</span>
         <div className="agent-grid">
           {AGENTS.map((a) => (
@@ -158,22 +225,47 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
-      {/* Install banner — shown when selected agent isn't installed */}
-      {(selectedStatus === 'missing' || selectedStatus === 'error') && (
-        <div className="install-banner">
-          <span className="install-banner-text">
-            {selectedStatus === 'error' ? `install failed` : `${agentId} is not installed`}
-          </span>
-          <button
-            className="install-banner-btn"
-            onClick={() => startInstall(agentId)}
-            disabled={installing !== null}
-          >
-            install
-          </button>
-        </div>
+      {/* Where the selected agent comes from */}
+      {!hideMain && selectedDeps && (
+        <SourcePicker
+          label="source"
+          dep={selectedDeps}
+          systemName="this pc"
+          appName="tri-agent copy"
+          onPick={(src) => setSource(agentId, src)}
+          disabled={anyInstalling}
+        />
+      )}
+
+      {/* Install banner — shown when the copy the user picked isn't there */}
+      {(selectedStatus === 'missing' || selectedStatus === 'error') && selectedDeps && (
+        selectedDeps.preferred === 'system' ? (
+          <div className="install-banner">
+            <span className="install-banner-text">{agentId} wasn't found on this PC</span>
+            <button className="install-banner-btn" onClick={() => setSource(agentId, 'app')} disabled={anyInstalling}>
+              use tri-agent copy
+            </button>
+          </div>
+        ) : (
+          <div className="install-banner">
+            <span className="install-banner-text">
+              {selectedStatus === 'error'
+                ? 'install failed'
+                : `install ${agentId} into tri-agent's own folder${
+                    deps && !deps.tools.node.active ? ', with Node.js + npm' : ''
+                  } (removed when you uninstall tri-agent)`}
+            </span>
+            <button
+              className="install-banner-btn"
+              onClick={() => startInstall(agentId)}
+              disabled={anyInstalling}
+            >
+              install
+            </button>
+          </div>
+        )
       )}
 
       {selectedStatus === 'installing' && (
@@ -184,9 +276,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
             className="install-banner-btn cancel"
             onClick={async () => {
               await window.electronAPI.cancelInstall()
-              setStatus((s) => ({ ...s, [agentId]: 'missing' }))
               setInstalling(null)
               setShowLog(false)
+              refreshDeps().catch(() => {})
             }}
           >
             cancel
@@ -199,7 +291,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
         <div className="install-log-wrap">
           <div className="install-log-header">
             <span>install log</span>
-            {!installing && (
+            {anyInstalling ? (
+              <button className="install-log-close" onClick={() => window.electronAPI.cancelInstall()}>cancel</button>
+            ) : (
               <button className="install-log-close" onClick={dismissLog}>dismiss</button>
             )}
           </div>
@@ -210,7 +304,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
       )}
 
       {/* Model select — only when installed */}
-      {!showLog && selectedStatus === 'installed' && (
+      {!hideMain && selectedStatus === 'installed' && (
         <div className="launcher-section">
           <span className="launcher-label">model</span>
           <div className="model-select">
@@ -224,7 +318,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
       )}
 
       {/* Folder picker — only when installed */}
-      {!showLog && selectedStatus === 'installed' && (
+      {!hideMain && selectedStatus === 'installed' && (
         <div className="launcher-section">
           <span className="launcher-label">folder</span>
           <div className="folder-picker">
@@ -236,14 +330,29 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
         </div>
       )}
 
-      {!showLog && launchError && (
+      {!hideMain && launchError && (
         <div className="install-banner launch-error" role="alert">
           <span className="install-banner-text">couldn't start {agentId}: {launchError}</span>
         </div>
       )}
 
+      {/* Developer tools the agents get (Node.js, Git, Python, Rust) */}
+      {!hideMain && deps && <ToolsLine deps={deps} onOpen={() => setShowTools(true)} />}
+
+      {showTools && !showLog && !deps && <div className="tools-intro">checking what's installed...</div>}
+
+      {showTools && !showLog && deps && (
+        <ToolsPanel
+          deps={deps}
+          disabled={anyInstalling}
+          onPick={(id, src) => setSource(id, src)}
+          onInstall={startToolInstall}
+          onClose={() => setShowTools(false)}
+        />
+      )}
+
       {/* Launch button */}
-      {!showLog && (
+      {!hideMain && (
         <div className="launch-area">
           <button
             className="launch-btn"
@@ -255,6 +364,204 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
           {onShowHistory && (
             <button className="history-link" onClick={onShowHistory}>past chats</button>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Two-way choice between the copy found on this PC and tri-agent's own.
+function SourcePicker({ label, dep, systemName, appName, onPick, disabled, showVersion }: {
+  showVersion?: boolean
+  label: string
+  dep: DepStatus
+  systemName: string
+  appName: string
+  onPick: (s: Source) => void
+  disabled?: boolean
+}) {
+  // An explicit choice stays highlighted even when its copy is missing.
+  const selected = dep.preferred === 'auto' ? dep.active : dep.preferred
+  const shown = selected ? dep[selected] : null
+  return (
+    <div className="launcher-section">
+      <span className="launcher-label">{label}</span>
+      <div className="source-toggle" role="radiogroup" aria-label={label}>
+        <button
+          role="radio"
+          aria-checked={selected === 'system'}
+          className={selected === 'system' ? 'on' : ''}
+          onClick={() => onPick('system')}
+          disabled={disabled || (!dep.system && selected !== 'system')}
+          title={dep.system?.path ?? 'not found on this PC'}
+        >
+          {systemName}{dep.system ? '' : ' · not found'}
+        </button>
+        <button
+          role="radio"
+          aria-checked={selected === 'app'}
+          className={selected === 'app' ? 'on' : ''}
+          onClick={() => onPick('app')}
+          disabled={disabled}
+          title={dep.app?.path ?? 'not installed yet'}
+        >
+          {appName}{dep.app ? '' : ' · not installed'}
+        </button>
+      </div>
+      {shown && (
+        <div className="source-meta">
+          {showVersion && shown.version && <span className="source-version">{shown.version}</span>}
+          <span className="source-path" title={shown.path}>{shown.path}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One-line summary of the developer tools, with a link to manage them. */
+function ToolsLine({ deps, onOpen }: { deps: DepsReport; onOpen: () => void }) {
+  return (
+    <div className="runtime-line">
+      {TOOL_IDS.map((id) => {
+        const t = deps.tools[id]
+        const active = t.active ? t[t.active] : null
+        return (
+          <span key={id} title={active ? `${active.path}${t.active === 'app' ? " (tri-agent's copy)" : ''}` : 'not found'}>
+            {id} {active ? (t.active === 'app' ? '✓ own' : '✓') : '–'}
+          </span>
+        )
+      })}
+      <span className="runtime-sep">·</span>
+      <button className="runtime-link" onClick={onOpen}>manage tools</button>
+    </div>
+  )
+}
+
+/** Each developer tool: this PC's copy or tri-agent's own, with install buttons. */
+function ToolsPanel({ deps, disabled, onPick, onInstall, onClose }: {
+  deps: DepsReport
+  disabled: boolean
+  onPick: (id: ToolId, s: Source) => void
+  onInstall: (id: ToolId) => void
+  onClose: () => void
+}) {
+  return (
+    <div className="tools-panel">
+      <div className="tools-head">
+        <span className="launcher-label">tools</span>
+        <button className="runtime-link" onClick={onClose}>done</button>
+      </div>
+      <p className="tools-intro">
+        Agents get these on their PATH. tri-agent uses what's on this PC, or installs its own
+        copy into its folder, which is deleted when you uninstall tri-agent.
+      </p>
+      {TOOL_IDS.map((id) => {
+        const t: ToolStatus = deps.tools[id]
+        const selected = t.preferred === 'auto' ? t.active : t.preferred
+        const needsInstall = t.installable && !t.app && (selected === 'app' || !t.system)
+        return (
+          <div key={id} className="tool-row">
+            <SourcePicker
+              label={t.name}
+              dep={t}
+              systemName="this pc"
+              appName="tri-agent copy"
+              onPick={(src) => onPick(id, src)}
+              disabled={disabled}
+              showVersion
+            />
+            {!t.installable && !t.system && (
+              <div className="tool-note">not found; install it on this PC to use it</div>
+            )}
+            {t.note && <div className="tool-note">{t.note}</div>}
+            {needsInstall && (
+              <button className="install-banner-btn tool-install" onClick={() => onInstall(id)} disabled={disabled}>
+                install tri-agent copy
+              </button>
+            )}
+          </div>
+        )
+      })}
+      <GitSignIn />
+      <button className="runtime-link" onClick={() => window.electronAPI.depsOpenFolder()} title={deps.depsDir}>
+        open tri-agent's folder
+      </button>
+    </div>
+  )
+}
+
+/**
+ * GitHub sign-in for the agents' git and gh. The token stays encrypted in
+ * tri-agent's data and is handed only to agent processes; your own git
+ * config and Windows Credential Manager aren't touched.
+ */
+function GitSignIn() {
+  const [account, setAccount] = useState<GitIdentity | null | undefined>(undefined)
+  const [editing, setEditing] = useState(false)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { window.electronAPI.gitAccount().then(setAccount) }, [])
+
+  const save = async () => {
+    setBusy(true)
+    setError(null)
+    const res = await window.electronAPI.gitSignIn(token)
+    setBusy(false)
+    if (res.ok) {
+      setAccount(res.account ?? null)
+      setEditing(false)
+      setToken('')
+    } else {
+      setError(res.error ?? 'sign-in failed')
+    }
+  }
+
+  const signOut = async () => {
+    await window.electronAPI.gitSignOut()
+    setAccount(null)
+  }
+
+  return (
+    <div className="tool-row">
+      <span className="launcher-label">git sign-in</span>
+      {account === undefined ? (
+        <div className="tools-intro">checking...</div>
+      ) : account && !editing ? (
+        <div className="git-account">
+          <span>
+            github <b>@{account.login}</b>
+            <span className="git-ident">{account.name} &lt;{account.email}&gt;</span>
+          </span>
+          <button className="runtime-link" onClick={signOut}>sign out</button>
+        </div>
+      ) : editing ? (
+        <div className="git-form">
+          <p className="tools-intro">
+            Paste a GitHub token.{' '}
+            <button className="runtime-link" onClick={() => window.electronAPI.gitNewTokenPage()}>create one on github.com</button>
+            {' '}(repo and workflow scopes are pre-selected). It's stored encrypted in tri-agent and only given to agents.
+          </p>
+          <div className="folder-picker">
+            <input
+              className="folder-path git-token"
+              type="password"
+              placeholder="ghp_... or github_pat_..."
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && token && !busy) void save() }}
+              autoFocus
+            />
+            <button className="folder-btn" onClick={save} disabled={!token || busy}>{busy ? 'checking...' : 'sign in'}</button>
+          </div>
+          {error && <div className="tool-note">{error}</div>}
+          <button className="runtime-link" onClick={() => { setEditing(false); setError(null) }}>cancel</button>
+        </div>
+      ) : (
+        <div className="git-account">
+          <span className="tools-intro">Agents use your PC's git sign-in, if any.</span>
+          <button className="install-banner-btn" onClick={() => setEditing(true)}>sign in to GitHub</button>
         </div>
       )}
     </div>

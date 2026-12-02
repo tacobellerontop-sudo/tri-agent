@@ -17,6 +17,12 @@ files:
 
 asar: true
 
+# In-app updates (electron-updater) read latest.yml from this repo's releases.
+publish:
+  provider: github
+  owner: tacobellerontop-sudo
+  repo: tri-agent
+
 win:
   target:
     - target: nsis
@@ -24,10 +30,19 @@ win:
     - target: portable
       arch: [x64]
 
+# No spaces in file names: GitHub renames them on upload, which would break
+# the links in latest.yml.
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
+
 nsis:
+  artifactName: ${productName}-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
-  deleteAppDataOnUninstall: false
+  # Uninstalling removes chat history and agent sign-ins (%APPDATA%\tri-agent)
+  deleteAppDataOnUninstall: true
+  # ...and tri-agent's private tools and CLIs (%LOCALAPPDATA%\tri-agent\deps).
+  include: build/installer.nsh
   shortcutName: tri-agent
 

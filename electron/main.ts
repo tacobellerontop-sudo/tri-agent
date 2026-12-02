@@ -9,9 +9,14 @@ import {
   checkAllInstalled,
   checkInstalled,
   installAgent,
+  installToolTask,
   cancelInstall,
   type AgentId,
 } from './installer'
+import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setExtraAgentEnv, setPreference, type SourcePref } from './deps'
+import { configureGitAccount, gitAccountEnv, gitIdentity, signInWithToken, signOut as gitSignOut } from './git-account'
+import { NEW_TOKEN_URL } from './git-env'
+import { applyUpdate, checkNow, startUpdater, updateStatus } from './updater'
 
 process.env.APP_ROOT = join(__dirname, '..')
 
@@ -26,9 +31,9 @@ let history: HistoryStore
 function createWindow() {
   win = new BrowserWindow({
     width: 460,
-    height: 560,
+    height: 640,
     minWidth: 400,
-    minHeight: 480,
+    minHeight: 520,
     frame: false,
     transparent: false,
     backgroundColor: '#000000',
@@ -89,7 +94,7 @@ function setupIpc() {
   ipcMain.handle('collapse-window', () => {
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
-    win.setSize(460, 560, true)
+    win.setSize(460, 640, true)
     win.center()
   })
 
@@ -201,14 +206,64 @@ function setupIpc() {
   })
 
   ipcMain.handle('cancel-install', () => cancelInstall())
+
+  // ── Dependencies (system vs tri-agent's own copies) ─
+
+  ipcMain.handle('deps-report', () => depsReport())
+
+  ipcMain.handle('deps-set-source', (_e, target: string, pref: SourcePref) => {
+    if (!isToolId(target) && !isAgentId(target)) throw new Error(`unknown dependency: ${target}`)
+    setPreference(target, pref)
+    return depsReport()
+  })
+
+  // Same progress events as install-agent
+  ipcMain.handle('install-tool', (_e, toolId: string) => {
+    if (!isToolId(toolId)) return { success: false, error: `unknown tool: ${toolId}` }
+    return new Promise<{ success: boolean; error?: string }>((resolve) => {
+      installToolTask(
+        toolId,
+        (chunk) => win?.webContents.send('install-data', chunk),
+        (success, err) => resolve({ success, error: err }),
+      )
+    })
+  })
+
+  // ── Git sign-in (kept inside tri-agent) ────────────
+  // A running chat keeps the env it started with; new chats pick up changes.
+  ipcMain.handle('git-account', () => gitIdentity())
+  ipcMain.handle('git-sign-in', async (_e, token: string) => {
+    try {
+      return { ok: true, account: await signInWithToken(String(token ?? '')) }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.handle('git-sign-out', () => gitSignOut())
+  ipcMain.handle('git-new-token-page', () => shell.openExternal(NEW_TOKEN_URL))
+
+  // ── Updates ────────────────────────────────────────
+  ipcMain.handle('update-status', () => updateStatus())
+  ipcMain.handle('update-check',  () => checkNow())
+  ipcMain.handle('update-apply',  () => applyUpdate())
+
+  ipcMain.handle('deps-open-folder', async () => {
+    const { mkdirSync } = await import('fs')
+    mkdirSync(depsDir(), { recursive: true })
+    return shell.openPath(depsDir())
+  })
 }
 
 app.whenReady().then(() => {
+  configureDeps(defaultDepsDir(app.getPath('userData')))
+  configureGitAccount(app.getPath('userData'))
+  setExtraAgentEnv(gitAccountEnv)
   history = new HistoryStore(join(app.getPath('userData'), 'history'), () => {
     if (win && !win.isDestroyed()) win.webContents.send('history-changed')
   })
   setupIpc()
   createWindow()
+  startUpdater((s) => { if (win && !win.isDestroyed()) win.webContents.send('update-status', s) })
 
   app.on('activate', () => {
     if (!BrowserWindow.getAllWindows().length) createWindow()
