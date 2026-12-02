@@ -54,6 +54,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   depsSetSource:  (target: string, pref: string) => ipcRenderer.invoke('deps-set-source', target, pref),
   depsOpenFolder: () => ipcRenderer.invoke('deps-open-folder'),
 
+  // Updates
+  updateStatus: () => ipcRenderer.invoke('update-status'),
+  updateCheck:  () => ipcRenderer.invoke('update-check'),
+  updateApply:  () => ipcRenderer.invoke('update-apply'),
+  onUpdateStatus: (cb: (s: unknown) => void) => {
+    const h = (_: Electron.IpcRendererEvent, s: unknown) => cb(s)
+    ipcRenderer.on('update-status', h)
+    return () => ipcRenderer.removeListener('update-status', h)
+  },
+
   // Git sign-in
   gitAccount:      () => ipcRenderer.invoke('git-account'),
   gitSignIn:       (token: string) => ipcRenderer.invoke('git-sign-in', token),

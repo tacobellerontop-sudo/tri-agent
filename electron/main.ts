@@ -16,6 +16,7 @@ import {
 import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setExtraAgentEnv, setPreference, type SourcePref } from './deps'
 import { configureGitAccount, gitAccountEnv, gitIdentity, signInWithToken, signOut as gitSignOut } from './git-account'
 import { NEW_TOKEN_URL } from './git-env'
+import { applyUpdate, checkNow, startUpdater, updateStatus } from './updater'
 
 process.env.APP_ROOT = join(__dirname, '..')
 
@@ -241,6 +242,11 @@ function setupIpc() {
   ipcMain.handle('git-sign-out', () => gitSignOut())
   ipcMain.handle('git-new-token-page', () => shell.openExternal(NEW_TOKEN_URL))
 
+  // ── Updates ────────────────────────────────────────
+  ipcMain.handle('update-status', () => updateStatus())
+  ipcMain.handle('update-check',  () => checkNow())
+  ipcMain.handle('update-apply',  () => applyUpdate())
+
   ipcMain.handle('deps-open-folder', async () => {
     const { mkdirSync } = await import('fs')
     mkdirSync(depsDir(), { recursive: true })
@@ -257,6 +263,7 @@ app.whenReady().then(() => {
   })
   setupIpc()
   createWindow()
+  startUpdater((s) => { if (win && !win.isDestroyed()) win.webContents.send('update-status', s) })
 
   app.on('activate', () => {
     if (!BrowserWindow.getAllWindows().length) createWindow()

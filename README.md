@@ -185,8 +185,19 @@ src/
 test/              vitest unit tests (adapters are tested with recorded protocol messages)
 ```
 
+## Updates
+
+Installed copies check this repo's GitHub Releases at startup and every 4
+hours (electron-updater reads the release's `latest.yml`). A new version
+downloads in the background, the title bar shows "restart to update", and it
+also installs on the next quit. Updating keeps your tools, chats and
+sign-ins. The portable `.exe` can't update itself: it shows "vX available"
+and opens the release page.
+
 ## CI and releases
 
 `.github/workflows/build.yml` typechecks and tests on every push and pull
 request, then builds the Windows installers. Pushing a tag like `v0.2.0` also
-publishes a GitHub Release with them attached.
+publishes a GitHub Release with them attached, plus the `latest.yml` and
+blockmap that in-app updates use. Bump `version` in `package.json` to match
+the tag.

@@ -17,6 +17,12 @@ files:
 
 asar: true
 
+# In-app updates (electron-updater) read latest.yml from this repo's releases.
+publish:
+  provider: github
+  owner: tacobellerontop-sudo
+  repo: tri-agent
+
 win:
   target:
     - target: nsis
@@ -24,7 +30,13 @@ win:
     - target: portable
       arch: [x64]
 
+# No spaces in file names: GitHub renames them on upload, which would break
+# the links in latest.yml.
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
+
 nsis:
+  artifactName: ${productName}-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

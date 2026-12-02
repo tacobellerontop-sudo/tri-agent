@@ -16,7 +16,8 @@ export default defineConfig({
           build: {
             outDir: 'dist-electron',
             rollupOptions: {
-              external: ['electron'],
+              // electron-updater ships in node_modules (it's a dependency).
+              external: ['electron', 'electron-updater'],
             },
           },
         },

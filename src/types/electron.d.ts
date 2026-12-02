@@ -1,5 +1,6 @@
 import type { ChatEvent, Conversation, ConversationMeta, ModelOption, UsageInfo } from '../../shared/chat'
 import type { DepsReport, SourcePref } from '../../shared/deps'
+import type { UpdateStatus } from '../../shared/update'
 
 declare global {
 
@@ -77,6 +78,12 @@ interface ElectronAPI {
   depsSetSource:  (target: string, pref: SourcePref) => Promise<DepsReport>
   depsOpenFolder: () => Promise<string>
   installTool:    (toolId: string) => Promise<InstallResult>
+
+  // Updates
+  updateStatus:   () => Promise<UpdateStatus>
+  updateCheck:    () => Promise<void>
+  updateApply:    () => Promise<void>
+  onUpdateStatus: (cb: (s: UpdateStatus) => void) => () => void
 
   // Git sign-in
   gitAccount:      () => Promise<GitIdentity | null>
