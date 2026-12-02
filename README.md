@@ -35,6 +35,22 @@ agent's own session id). Opening a past chat from the sidebar shows the saved
 transcript and restarts the agent resuming its own session, so it remembers
 the conversation too.
 
+## Models and usage
+
+The model button in a chat lists the models the agent itself reports, so it
+matches what that agent can use with its current sign-in: Claude's aliases
+and pinned versions (from its `initialize` reply), every provider/model
+opencode has configured (ACP session config options), and pi's available
+models. Switching (Ctrl+M) applies from the next message without restarting
+the chat. Where the model supports it, an effort / thinking level picker
+sits underneath.
+
+The usage pill shows the tightest limit. For Claude on a subscription that's
+the plan's 5-hour and weekly limits (from `get_usage` and rate-limit events);
+every agent also reports context-window fill and session cost where it can.
+
+Click a chat's title, or double-click it in the sidebar, to rename it.
+
 ## Signing in
 
 The **sign in** button in a chat (also shown on sign-in errors) opens a
@@ -86,7 +102,7 @@ electron/
   installer.ts     install detection, npm install, sandbox env
 src/
   App.tsx          launcher ↔ chat screens
-  components/      Launcher, ChatView, ToolCard, Sidebar, TitleBar
+  components/      Launcher, ChatView, ToolCard, ModelPicker, UsageMeter, Sidebar, TitleBar
   lib/markdown.ts  markdown → sanitized HTML with syntax highlighting
 test/              vitest unit tests (adapters are tested with recorded protocol messages)
 ```

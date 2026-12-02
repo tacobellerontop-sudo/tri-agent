@@ -1,7 +1,7 @@
 // opencode via the Agent Client Protocol (`opencode acp`): JSON-RPC 2.0 over
 // stdio. We're the client: we create or load a session, send prompts, stream
 // `session/update` notifications, and answer `session/request_permission`.
-import type { PermissionOption, ToolStatus } from '../../shared/chat'
+import type { ModelOption, PermissionOption, ToolStatus } from '../../shared/chat'
 import { looksLikeAuthError } from '../../shared/chat'
 import { contentToText, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
@@ -16,6 +16,9 @@ export class AcpAdapter implements AgentAdapter {
   /** session/load replays history as updates; we already have it, so drop them. */
   private loading = false
   private permissions = new Map<string, number | string>()
+  /** Config option ids for the model and the thinking level, as the agent names them. */
+  private modelConfigId = 'model'
+  private effortConfigId: string | null = null
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -50,13 +53,11 @@ export class AcpAdapter implements AgentAdapter {
         this.sessionId = String(res.sessionId)
       }
       this.io.emit({ type: 'session', sessionId: this.sessionId })
+      this.onConfigOptions(res?.configOptions)
 
       const model = this.opts.model
-      if (model && model !== 'default') {
-        await this.call('session/set_config_option', { sessionId: this.sessionId, configId: 'model', value: model })
-          .catch(() => this.call('session/set_model', { sessionId: this.sessionId, modelId: model }))
-          .catch((e) => this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch to ${model}: ${e.message}` }))
-      }
+      if (model && model !== 'default') await this.applyModel(model)
+      if (this.opts.effort && this.effortConfigId) await this.applyEffort(this.opts.effort)
 
       for (const text of this.queued.splice(0)) this.sendPrompt(text)
     } catch (e: any) {
@@ -84,6 +85,52 @@ export class AcpAdapter implements AgentAdapter {
         this.io.emit({ type: 'notice', level: 'error', text, auth: e?.code === -32000 || looksLikeAuthError(text) })
       })
       .finally(() => this.io.emit({ type: 'busy', busy: false }))
+  }
+
+  setModel(model: string) {
+    if (this.sessionId) void this.applyModel(model)
+  }
+
+  setEffort(effort: string) {
+    if (this.sessionId && this.effortConfigId) void this.applyEffort(effort)
+  }
+
+  private async applyModel(model: string) {
+    try {
+      const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelConfigId, value: model })
+        .catch(() => this.call('session/set_model', { sessionId: this.sessionId, modelId: model }))
+      this.io.emit({ type: 'model', model })
+      this.onConfigOptions(res?.configOptions)
+    } catch (e: any) {
+      this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch to ${model}: ${e?.message ?? e}` })
+    }
+  }
+
+  private async applyEffort(effort: string) {
+    try {
+      const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.effortConfigId, value: effort })
+      this.io.emit({ type: 'model', effort })
+      this.onConfigOptions(res?.configOptions)
+    } catch (e: any) {
+      this.io.emit({ type: 'notice', level: 'error', text: `Couldn't set thinking to ${effort}: ${e?.message ?? e}` })
+    }
+  }
+
+  /** ACP session config options carry the model list (and a thinking level, if the agent has one). */
+  private onConfigOptions(opts: unknown) {
+    if (!Array.isArray(opts)) return
+    const model = opts.find((o: any) => o?.category === 'model' || o?.id === 'model')
+    if (!model || !Array.isArray(model.options)) return
+    this.modelConfigId = String(model.id)
+    const effort = opts.find((o: any) => o?.category === 'thought_level')
+    this.effortConfigId = effort ? String(effort.id) : null
+    const efforts = effort && Array.isArray(effort.options) ? flatOptions(effort.options).map((o) => o.value) : undefined
+    this.io.emit({
+      type: 'models',
+      models: flatOptions(model.options).map((o) => acpModel(o, efforts)),
+      current: model.currentValue ? String(model.currentValue) : undefined,
+      effort: effort?.currentValue ? String(effort.currentValue) : undefined,
+    })
   }
 
   interrupt() {
@@ -148,6 +195,20 @@ export class AcpAdapter implements AgentAdapter {
         })
         return
       }
+      case 'usage_update': {
+        const cost = u.cost?.currency === 'USD' && typeof u.cost.amount === 'number' ? u.cost.amount : undefined
+        this.io.emit({
+          type: 'usage',
+          usage: {
+            ...(typeof u.used === 'number' && typeof u.size === 'number' ? { context: { used: u.used, max: u.size } } : {}),
+            ...(cost !== undefined ? { costUsd: cost } : {}),
+          },
+        })
+        return
+      }
+      case 'config_option_update':
+        this.onConfigOptions(u.configOptions)
+        return
       case 'plan':
         if (Array.isArray(u.entries)) {
           this.io.emit({
@@ -223,4 +284,29 @@ function errorText(err: any): string {
   const data = err?.data
   if (data && typeof data === 'object' && typeof data.message === 'string' && !base.includes(data.message)) return `${base}: ${data.message}`
   return base
+}
+
+/** Select options may be flat or grouped ({ group, name, options }). */
+function flatOptions(options: any[]): { value: string; name: string; group?: string; description?: string }[] {
+  const out: { value: string; name: string; group?: string; description?: string }[] = []
+  for (const o of options) {
+    if (Array.isArray(o?.options)) {
+      for (const inner of o.options) out.push({ value: String(inner.value), name: String(inner.name ?? inner.value), group: String(o.name ?? o.group ?? ''), description: inner.description })
+    } else if (o?.value !== undefined) {
+      out.push({ value: String(o.value), name: String(o.name ?? o.value), description: o.description })
+    }
+  }
+  return out
+}
+
+function acpModel(o: { value: string; name: string; group?: string; description?: string }, efforts?: string[]): ModelOption {
+  // opencode names models "Provider/Model"; split that into heading and label.
+  const slash = o.name.indexOf('/')
+  return {
+    id: o.value,
+    label: slash > 0 && !o.group ? o.name.slice(slash + 1) : o.name,
+    group: o.group || (slash > 0 ? o.name.slice(0, slash) : o.value.split('/')[0]),
+    description: o.description ? String(o.description) : undefined,
+    efforts,
+  }
 }

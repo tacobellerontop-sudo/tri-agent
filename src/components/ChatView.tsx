@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { applyEvent, type ChatItem, type Conversation } from '../../shared/chat'
+import { applyEvent, mergeUsage, type ChatItem, type Conversation, type ModelOption, type UsageInfo } from '../../shared/chat'
 import { renderMarkdown } from '../lib/markdown'
 import ToolCard from './ToolCard'
+import ModelPicker from './ModelPicker'
+import UsageMeter from './UsageMeter'
 
 const AGENT_ICON: Record<string, string> = { claude: '◈', opencode: '◉', pi: '◎' }
 
@@ -18,18 +20,44 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   const [busy, setBusy] = useState(!!initialBusy)
   const [exited, setExited] = useState(false)
   const [draft, setDraft] = useState('')
+  const [title, setTitle] = useState(meta.title)
+  const [models, setModels] = useState<ModelOption[]>([])
+  const [model, setModel] = useState(meta.model)
+  const [effort, setEffort] = useState(meta.effort)
+  const [usage, setUsage] = useState<UsageInfo>({})
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
-    return window.electronAPI.onChatEvent(({ conversationId, event }) => {
+    const unsub = window.electronAPI.onChatEvent(({ conversationId, event }) => {
       if (conversationId !== meta.id) return
-      if (event.type === 'busy') setBusy(event.busy)
+      if (event.type === 'models') {
+        setModels(event.models)
+        if (event.current && !event.models.some((m) => m.id === 'default')) setModel((m) => (m === 'default' ? event.current! : m))
+        if (event.effort) setEffort((e) => e ?? event.effort)
+      }
+      else if (event.type === 'model') {
+        if (event.model) setModel(event.model)
+        if (event.effort) setEffort(event.effort)
+      }
+      else if (event.type === 'usage') setUsage((u) => mergeUsage(u, event.usage))
+      else if (event.type === 'title') setTitle(event.title)
+      else if (event.type === 'busy') setBusy(event.busy)
       else if (event.type === 'exit') setExited(true)
       else if (event.type === 'user') { setExited(false); setItems((prev) => applyEvent(prev, event)) }
       else setItems((prev) => applyEvent(prev, event))
     })
+    // Anything that arrived before this view subscribed (model list, usage...).
+    void window.electronAPI.chatState().then((st) => {
+      if (!st) return
+      if (st.models.length) setModels(st.models)
+      setModel(st.model)
+      if (st.effort) setEffort(st.effort)
+      setUsage((u) => mergeUsage(st.usage, u))
+      setTitle(st.title)
+    })
+    return unsub
   }, [meta.id])
 
   useEffect(() => { inputRef.current?.focus() }, [meta.id])
@@ -91,18 +119,29 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
     <div className="chatview">
       <header className="chat-header">
         <div className="chat-header-main">
-          <span className="chat-title">{meta.title}</span>
+          <EditableTitle
+            title={title}
+            onRename={(t) => { setTitle(t); void window.electronAPI.historyRename(meta.id, t) }}
+          />
           <span className="chat-sub">
             <span className="chat-agent">{AGENT_ICON[meta.agent]} {meta.agent}</span>
-            <span className="chat-dot">·</span>
-            <span>{meta.model}</span>
             <span className="chat-dot">·</span>
             <span title={meta.folder}>{folderName}</span>
           </span>
         </div>
-        <button className="ghost-btn" onClick={signIn} title={`Open a window to sign in to ${meta.agent}`}>
-          sign in
-        </button>
+        <div className="chat-header-actions">
+          <UsageMeter usage={usage} agent={meta.agent} />
+          <ModelPicker
+            models={models}
+            current={model}
+            effort={effort}
+            onModel={(id) => void window.electronAPI.chatSetModel(id)}
+            onEffort={(lvl) => void window.electronAPI.chatSetEffort(lvl)}
+          />
+          <button className="ghost-btn" onClick={signIn} title={`Open a window to sign in to ${meta.agent}`}>
+            sign in
+          </button>
+        </div>
       </header>
 
       <div className="transcript" ref={scrollRef} onScroll={onScroll} onClick={onTranscriptClick}>
@@ -151,6 +190,39 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
         <div className="composer-hint">enter to send · shift+enter for a new line</div>
       </div>
     </div>
+  )
+}
+
+/** Click the title to rename the chat; Enter saves, Esc cancels. */
+function EditableTitle({ title, onRename }: { title: string; onRename: (t: string) => void }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(title)
+  const cancelled = useRef(false)
+  useEffect(() => { if (!editing) setValue(title) }, [title, editing])
+  const save = () => {
+    const t = value.trim()
+    setEditing(false)
+    if (!cancelled.current && t && t !== title) onRename(t)
+  }
+  return editing ? (
+    <input
+      className="title-input"
+      value={value}
+      autoFocus
+      maxLength={120}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') save()
+        else if (e.key === 'Escape') { cancelled.current = true; setEditing(false) }
+      }}
+    />
+  ) : (
+    <button className="chat-title" onClick={() => { cancelled.current = false; setEditing(true) }} title="Rename chat">
+      {title}
+      <span className="chat-title-edit">✎</span>
+    </button>
   )
 }
 

@@ -94,3 +94,89 @@ describe('ClaudeAdapter', () => {
     expect(h.writes[0]).toMatchObject({ type: 'control_response', response: { subtype: 'error', request_id: 'r3' } })
   })
 })
+
+describe('ClaudeAdapter models and usage', () => {
+  const init = (h: ReturnType<typeof harness>) => {
+    h.adapter.start()
+    const id = h.writes[0].request_id
+    h.feed({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { models: [
+        { value: 'default', displayName: 'Default (recommended)', description: 'Fable 5.2', supportedEffortLevels: ['low', 'high'] },
+        { value: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5' },
+      ] } },
+    })
+  }
+
+  it('lists the models Claude reports and asks for usage', () => {
+    const h = harness(make, { effort: 'high' })
+    expect(h.adapter.args().join(' ')).toContain('--effort high')
+    init(h)
+    expect(h.events).toContainEqual({
+      type: 'models',
+      current: 'default',
+      effort: 'high',
+      models: [
+        { id: 'default', label: 'Default (recommended)', group: 'Latest', description: 'Fable 5.2', efforts: ['low', 'high'] },
+        { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', group: 'Specific versions', description: undefined, efforts: undefined },
+      ],
+    })
+    expect(h.writes.slice(1).map((w) => w.request.subtype)).toEqual(['get_usage', 'get_context_usage'])
+  })
+
+  it('switches model and effort live and confirms on success', () => {
+    const h = harness(make)
+    h.adapter.setModel('opus')
+    h.adapter.setEffort('max')
+    expect(h.writes[0].request).toEqual({ subtype: 'set_model', model: 'opus' })
+    expect(h.writes[1].request).toEqual({ subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } })
+    h.feed({ type: 'control_response', response: { subtype: 'success', request_id: h.writes[0].request_id } })
+    h.feed({ type: 'control_response', response: { subtype: 'error', request_id: h.writes[1].request_id, error: 'nope' } })
+    expect(h.events[0]).toEqual({ type: 'model', model: 'opus' })
+    expect(h.items.at(-1)).toMatchObject({ kind: 'notice', text: "Couldn't set effort to max: nope" })
+  })
+
+  it('reports plan limits, context and cost', () => {
+    const h = harness(make)
+    init(h)
+    const [usageReq, ctxReq] = h.writes.slice(1)
+    h.feed(
+      { type: 'control_response', response: { subtype: 'success', request_id: usageReq.request_id, response: {
+        session: { total_cost_usd: 0.42 },
+        subscription_type: 'max',
+        rate_limits: {
+          five_hour: { utilization: 37, resets_at: '2026-12-02T09:00:00Z' },
+          seven_day: { utilization: 12, resets_at: '2026-12-07T00:00:00Z' },
+          seven_day_opus: null,
+          model_scoped: [{ display_name: 'Fable', utilization: 50, resets_at: null }],
+        },
+      } } },
+      { type: 'control_response', response: { subtype: 'success', request_id: ctxReq.request_id, response: { totalTokens: 31570, maxTokens: 500000 } } },
+    )
+    const usage = h.events.filter((e) => e.type === 'usage')
+    expect(usage[0]).toEqual({ type: 'usage', usage: {
+      plan: 'max',
+      costUsd: 0.42,
+      limits: [
+        { id: 'five_hour', label: '5-hour limit', percent: 37, resetsAt: '2026-12-02T09:00:00Z' },
+        { id: 'seven_day', label: 'Weekly limit', percent: 12, resetsAt: '2026-12-07T00:00:00Z' },
+        { id: 'model:Fable', label: 'Weekly · Fable', percent: 50, resetsAt: null },
+      ],
+    } })
+    expect(usage[1]).toEqual({ type: 'usage', usage: { context: { used: 31570, max: 500000 } } })
+  })
+
+  it('turns rate limit events into a limit update and a warning', () => {
+    const h = harness(make)
+    h.feed({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt: 1798761600 } })
+    const ev = h.events[0] as any
+    expect(ev.usage.limits[0]).toMatchObject({ id: 'five_hour', percent: 100 })
+    expect(ev.usage.warning).toMatch(/^Usage limit reached until /)
+  })
+
+  it('refreshes usage after each turn', () => {
+    const h = harness(make)
+    h.feed({ type: 'result', subtype: 'success' })
+    expect(h.writes.map((w) => w.request.subtype)).toEqual(['get_usage', 'get_context_usage'])
+  })
+})

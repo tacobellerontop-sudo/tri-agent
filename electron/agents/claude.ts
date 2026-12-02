@@ -1,7 +1,7 @@
 // Claude Code in print mode with stream-json on both stdin and stdout: the same
 // protocol the Claude Agent SDK uses. Permission prompts arrive as
 // `can_use_tool` control requests because of --permission-prompt-tool stdio.
-import { looksLikeAuthError } from '../../shared/chat'
+import { looksLikeAuthError, type ModelOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
 import { contentToText, describeInput, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
 interface PendingPermission {
@@ -16,6 +16,8 @@ export class ClaudeAdapter implements AgentAdapter {
   private newText = false
   private newThinking = false
   private pending = new Map<string, PendingPermission>()
+  /** Our own control requests waiting for a reply, by request id. */
+  private calls = new Map<string, (res: { ok: boolean; response?: any; error?: string }) => void>()
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -29,12 +31,49 @@ export class ClaudeAdapter implements AgentAdapter {
       '--permission-prompt-tool', 'stdio',
     ]
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
+    if (this.opts.effort) a.push('--effort', this.opts.effort)
     if (this.opts.resume) a.push('--resume', this.opts.resume)
     return a
   }
 
   start() {
-    this.control({ subtype: 'initialize' })
+    this.control({ subtype: 'initialize' }, (res) => {
+      if (!res.ok || !Array.isArray(res.response?.models)) return
+      this.io.emit({
+        type: 'models',
+        models: res.response.models.map(toModelOption),
+        current: this.opts.model || 'default',
+        effort: this.opts.effort,
+      })
+      this.refreshUsage()
+    })
+  }
+
+  /** Plan limits, session cost and context fill. Asked after start and after each turn. */
+  private refreshUsage() {
+    this.control({ subtype: 'get_usage', skip_behaviors: true }, (res) => {
+      if (res.ok && res.response) this.io.emit({ type: 'usage', usage: claudeUsage(res.response) })
+    })
+    this.control({ subtype: 'get_context_usage', detail: 'summary' }, (res) => {
+      const r = res.response
+      if (res.ok && typeof r?.totalTokens === 'number' && typeof r?.maxTokens === 'number') {
+        this.io.emit({ type: 'usage', usage: { context: { used: r.totalTokens, max: r.maxTokens } } })
+      }
+    })
+  }
+
+  setModel(model: string) {
+    this.control({ subtype: 'set_model', model }, (res) => {
+      if (res.ok) this.io.emit({ type: 'model', model })
+      else this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch to ${model}: ${res.error}` })
+    })
+  }
+
+  setEffort(effort: string) {
+    this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } }, (res) => {
+      if (res.ok) this.io.emit({ type: 'model', effort })
+      else this.io.emit({ type: 'notice', level: 'error', text: `Couldn't set effort to ${effort}: ${res.error}` })
+    })
   }
 
   prompt(text: string) {
@@ -83,8 +122,11 @@ export class ClaudeAdapter implements AgentAdapter {
       case 'user':
         if (msg.parent_tool_use_id) return
         return this.onUser(msg.message)
+      case 'rate_limit_event':
+        return this.onRateLimit(msg.rate_limit_info)
       case 'result':
         this.io.emit({ type: 'busy', busy: false })
+        this.refreshUsage()
         if (typeof msg.subtype === 'string' && msg.subtype.startsWith('error')) {
           const text = Array.isArray(msg.errors) && msg.errors.length ? msg.errors.join('\n') : `Claude stopped (${msg.subtype})`
           this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
@@ -92,12 +134,45 @@ export class ClaudeAdapter implements AgentAdapter {
         return
       case 'control_request':
         return this.onControlRequest(msg)
+      case 'control_response': {
+        const r = msg.response ?? {}
+        const done = this.calls.get(r.request_id)
+        if (!done) return
+        this.calls.delete(r.request_id)
+        done(r.subtype === 'success' ? { ok: true, response: r.response } : { ok: false, error: String(r.error ?? 'error') })
+        return
+      }
       case 'control_cancel_request':
         if (this.pending.delete(msg.request_id)) {
           this.io.emit({ type: 'permission-resolved', requestId: msg.request_id, choice: 'cancelled' })
         }
         return
     }
+  }
+
+  private onRateLimit(info: any) {
+    if (!info) return
+    const usage: UsageInfo = {}
+    if (info.rateLimitType && typeof info.utilization === 'number') {
+      usage.limits = [{
+        id: info.rateLimitType,
+        label: LIMIT_LABELS[info.rateLimitType] ?? info.rateLimitType,
+        // The event reports a 0-1 fraction; get_usage reports percent.
+        percent: Math.round((info.utilization <= 1 ? info.utilization * 100 : info.utilization)),
+        resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000).toISOString() : undefined,
+      }]
+    }
+    if (info.status === 'rejected') {
+      const when = typeof info.resetsAt === 'number' ? ` until ${new Date(info.resetsAt * 1000).toLocaleString()}` : ''
+      usage.warning = info.errorCode === 'credits_required'
+        ? 'Out of usage credits for this model.'
+        : `Usage limit reached${when}.`
+    } else if (info.status === 'allowed_warning') {
+      usage.warning = `Close to the ${LIMIT_LABELS[info.rateLimitType] ?? 'usage'} limit.`
+    } else {
+      usage.warning = null
+    }
+    this.io.emit({ type: 'usage', usage })
   }
 
   private onStreamEvent(ev: any) {
@@ -180,11 +255,57 @@ export class ClaudeAdapter implements AgentAdapter {
     })
   }
 
-  private control(request: Record<string, unknown>) {
-    this.io.write({ type: 'control_request', request_id: `tri-${++this.reqSeq}`, request })
+  private control(request: Record<string, unknown>, onReply?: (res: { ok: boolean; response?: any; error?: string }) => void) {
+    const id = `tri-${++this.reqSeq}`
+    if (onReply) this.calls.set(id, onReply)
+    this.io.write({ type: 'control_request', request_id: id, request })
+  }
+}
+
+function toModelOption(m: any): ModelOption {
+  const id = String(m.value)
+  return {
+    id,
+    label: String(m.displayName || id),
+    // Aliases like "opus" track the newest model; full ids pin a version.
+    group: id.startsWith('claude-') ? 'Specific versions' : 'Latest',
+    description: m.description ? String(m.description) : undefined,
+    efforts: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String) : undefined,
   }
 }
 
 function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+}
+
+const LIMIT_LABELS: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: 'Weekly limit',
+  seven_day_opus: 'Weekly · Opus',
+  seven_day_sonnet: 'Weekly · Sonnet',
+  seven_day_oauth_apps: 'Weekly · apps',
+  overage: 'Extra usage',
+}
+
+function claudeUsage(r: any): UsageInfo {
+  const usage: UsageInfo = {
+    plan: r.subscription_type ?? null,
+    costUsd: typeof r.session?.total_cost_usd === 'number' ? r.session.total_cost_usd : undefined,
+  }
+  const rl = r.rate_limits
+  if (rl && typeof rl === 'object') {
+    const limits: UsageLimit[] = []
+    for (const [id, w] of Object.entries<any>(rl)) {
+      if (!w || typeof w !== 'object' || Array.isArray(w) || !('utilization' in w)) continue
+      limits.push({ id, label: LIMIT_LABELS[id] ?? id, percent: w.utilization, resetsAt: w.resets_at })
+    }
+    for (const w of Array.isArray(rl.model_scoped) ? rl.model_scoped : []) {
+      limits.push({ id: `model:${w.display_name}`, label: `Weekly · ${w.display_name}`, percent: w.utilization, resetsAt: w.resets_at })
+    }
+    if (rl.extra_usage?.is_enabled) {
+      limits.push({ id: 'extra_usage', label: 'Extra usage this month', percent: rl.extra_usage.utilization ?? null })
+    }
+    usage.limits = limits
+  }
+  return usage
 }

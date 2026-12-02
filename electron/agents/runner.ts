@@ -22,6 +22,7 @@ const ADAPTERS: Record<AgentId, AdapterFactory> = {
 export interface RunnerConfig {
   agent: AgentId
   model: string
+  effort?: string
   folder: string
   userData: string
   resume?: string
@@ -59,7 +60,7 @@ export class AgentRunner {
 
     const cwd = this.cfg.folder || process.env.USERPROFILE || process.env.HOME || '.'
     const adapter = ADAPTERS[this.cfg.agent](
-      { model: this.cfg.model, cwd, resume: this.cfg.resume },
+      { model: this.cfg.model, effort: this.cfg.effort, cwd, resume: this.cfg.resume },
       {
         write: (msg) => this.write(msg),
         emit: (ev) => { if (!this.stopped) this.onEvent(ev) },
@@ -126,6 +127,14 @@ export class AgentRunner {
 
   answer(requestId: string, optionId: string) {
     this.adapter?.answer(requestId, optionId)
+  }
+
+  setModel(model: string) {
+    this.adapter?.setModel(model)
+  }
+
+  setEffort(effort: string) {
+    this.adapter?.setEffort(effort)
   }
 
   stop() {

@@ -14,6 +14,40 @@ export interface PermissionOption {
   kind: 'allow' | 'allow-always' | 'deny' | 'neutral'
 }
 
+/** One model the agent says it can use, as shown in the model picker. */
+export interface ModelOption {
+  /** What the agent takes to switch to it (claude alias, provider/model id...). */
+  id: string
+  label: string
+  /** Heading in the picker, e.g. the provider. */
+  group?: string
+  description?: string
+  contextWindow?: number
+  /** Effort / thinking levels this model accepts; empty or unset means none. */
+  efforts?: string[]
+}
+
+/** One plan rate-limit window, e.g. Claude's 5-hour or weekly limit. */
+export interface UsageLimit {
+  id: string
+  label: string
+  /** Percent used, 0-100; null when the agent doesn't know. */
+  percent: number | null
+  /** ISO time the window resets. */
+  resetsAt?: string | null
+}
+
+/** Usage as far as the agent reports it. Fields left out keep their last value. */
+export interface UsageInfo {
+  context?: { used: number; max: number }
+  costUsd?: number
+  /** Subscription plan name (claude: pro, max...), or null for API-key use. */
+  plan?: string | null
+  limits?: UsageLimit[]
+  /** A limit was hit or is close, in the agent's words. */
+  warning?: string | null
+}
+
 export interface PlanEntry {
   content: string
   status: 'pending' | 'in_progress' | 'completed'
@@ -66,6 +100,12 @@ export type ChatEvent =
   | { type: 'plan'; entries: PlanEntry[] }
   | { type: 'notice'; level: 'error' | 'info'; text: string; auth?: boolean }
   // State changes that don't add transcript items:
+  /** The models the agent offers, and which one (and effort level) is in use. */
+  | { type: 'models'; models: ModelOption[]; current?: string; effort?: string }
+  /** The model or effort level in use changed. */
+  | { type: 'model'; model?: string; effort?: string }
+  | { type: 'title'; title: string }
+  | { type: 'usage'; usage: UsageInfo }
   | { type: 'busy'; busy: boolean }
   | { type: 'session'; sessionId: string }
   | { type: 'exit'; code: number | null }
@@ -76,6 +116,10 @@ export interface ConversationMeta {
   model: string
   folder: string
   title: string
+  /** Set once the user renames the chat, so the first message no longer names it. */
+  customTitle?: boolean
+  /** Effort / thinking level picked in the chat, if any. */
+  effort?: string
   /** The agent CLI's own session id (or pi session file), used to resume. */
   nativeSessionId?: string
   createdAt: number
@@ -224,4 +268,18 @@ export function looksLikeAuthError(text: string): boolean {
 function findLastIndex<T>(arr: T[], pred: (v: T) => boolean): number {
   for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i])) return i
   return -1
+}
+
+/** Merge a usage update into what's known so far. Limits merge by id. */
+export function mergeUsage(prev: UsageInfo, next: UsageInfo): UsageInfo {
+  const out: UsageInfo = { ...prev }
+  for (const k of ['context', 'costUsd', 'plan', 'warning'] as const) {
+    if (next[k] !== undefined) (out as any)[k] = next[k]
+  }
+  if (next.limits) {
+    const byId = new Map((prev.limits ?? []).map((l) => [l.id, l]))
+    for (const l of next.limits) byId.set(l.id, { ...byId.get(l.id), ...l })
+    out.limits = [...byId.values()]
+  }
+  return out
 }
