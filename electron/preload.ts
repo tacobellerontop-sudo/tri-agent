@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   depsReport:     () => ipcRenderer.invoke('deps-report'),
   depsSetSource:  (target: string, pref: string) => ipcRenderer.invoke('deps-set-source', target, pref),
   depsOpenFolder: () => ipcRenderer.invoke('deps-open-folder'),
+  installTool:    (toolId: string) =>
+    ipcRenderer.invoke('install-tool', toolId) as Promise<{ success: boolean; error?: string }>,
 
   onInstallData: (cb: (chunk: string) => void) => {
     const h = (_: Electron.IpcRendererEvent, chunk: string) => cb(chunk)

@@ -28,8 +28,9 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
-  deleteAppDataOnUninstall: false
-  # Removes %LOCALAPPDATA%\tri-agent\deps (private Node.js + agent CLIs) on uninstall.
+  # Uninstalling removes chat history and agent sign-ins (%APPDATA%\tri-agent)
+  deleteAppDataOnUninstall: true
+  # ...and tri-agent's private tools and CLIs (%LOCALAPPDATA%\tri-agent\deps).
   include: build/installer.nsh
   shortcutName: tri-agent
 

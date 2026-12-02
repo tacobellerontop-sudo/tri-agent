@@ -2,6 +2,9 @@
 // and the launcher (which shows where each one comes from).
 import type { AgentId } from './chat'
 
+export type ToolId = 'node' | 'git' | 'python' | 'rust'
+export const TOOL_IDS: ToolId[] = ['node', 'git', 'python', 'rust']
+
 export type Source = 'system' | 'app'
 export type SourcePref = Source | 'auto'
 
@@ -23,10 +26,15 @@ export interface DepStatus {
   note?: string
 }
 
+export interface ToolStatus extends DepStatus {
+  name: string
+  /** Can tri-agent install its own copy on this platform? */
+  installable: boolean
+}
+
 export interface DepsReport {
   depsDir: string
-  node: DepStatus
-  git: Found | null
+  tools: Record<ToolId, ToolStatus>
   agents: Record<AgentId, DepStatus>
 }
 

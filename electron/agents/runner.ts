@@ -35,9 +35,9 @@ export function spawnCommand(exe: string, args: string[]): { file: string; args:
   return { file: exe, args, verbatim: false }
 }
 
-/** Env for an agent: its own sandboxed home, and its install dir (and Node's) first on PATH. */
-export function agentEnv(agent: AgentId, userData: string, resolved: Pick<ResolvedAgent, 'pathDirs'>): NodeJS.ProcessEnv {
-  return withPathFirst(buildSandboxEnv(agent, userData), resolved.pathDirs)
+/** Env for an agent: its own sandboxed home, its install dir and the chosen tools first on PATH. */
+export function agentEnv(agent: AgentId, userData: string, resolved: Pick<ResolvedAgent, 'pathDirs' | 'env'>): NodeJS.ProcessEnv {
+  return withPathFirst({ ...buildSandboxEnv(agent, userData), ...resolved.env }, resolved.pathDirs)
 }
 
 export async function resolveOrThrow(agent: AgentId): Promise<ResolvedAgent> {

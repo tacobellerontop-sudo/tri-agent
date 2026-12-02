@@ -57,6 +57,7 @@ interface ElectronAPI {
   depsReport:     () => Promise<DepsReport>
   depsSetSource:  (target: string, pref: SourcePref) => Promise<DepsReport>
   depsOpenFolder: () => Promise<string>
+  installTool:    (toolId: string) => Promise<InstallResult>
 }
 
 interface Window {

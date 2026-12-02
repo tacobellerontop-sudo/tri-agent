@@ -10,21 +10,25 @@ import {
   commonAgentDirs,
   configureDeps,
   defaultDepsDir,
-  downloadNode,
   exeNames,
   findAppAgent,
   isInside,
-  nodeDistFor,
   npmCliFor,
   npmGlobalBinDir,
   parseNodeVersion,
-  pickNodeRelease,
   readSettings,
   setPreference,
   shasumFor,
+  installTool,
+  toolEnv,
+  toolStatuses,
   type FetchLike,
 } from '../electron/deps'
 import { npmInstallArgs, withPathFirst } from '../electron/installer'
+import { AGENT_IDS } from '../electron/packages'
+import {
+  TOOLS, appRustDir, findAppPython, installNode, nodeDistFor, pickMinGitAsset, pickNodeRelease, rustTriple, uvAssetFor,
+} from '../electron/tools'
 
 let tmp: string
 
@@ -130,10 +134,11 @@ describe('settings', () => {
     configureDeps(tmp)
     setPreference('claude', 'app')
     setPreference('node', 'system')
-    expect(readSettings(path.join(tmp, 'settings.json'))).toEqual({ node: 'system', agents: { claude: 'app' } })
+    setPreference('rust', 'app')
+    expect(readSettings(path.join(tmp, 'settings.json'))).toEqual({ tools: { node: 'system', rust: 'app' }, agents: { claude: 'app' } })
 
-    fs.writeFileSync(path.join(tmp, 'settings.json'), '{"node":"rm -rf","agents":{"claude":"x","pi":"auto"}}')
-    expect(readSettings(path.join(tmp, 'settings.json'))).toEqual({ agents: { pi: 'auto' } })
+    fs.writeFileSync(path.join(tmp, 'settings.json'), '{"tools":{"node":"rm -rf","evil":"app"},"agents":{"claude":"x","pi":"auto"}}')
+    expect(readSettings(path.join(tmp, 'settings.json'))).toEqual({ tools: {}, agents: { pi: 'auto' } })
     expect(() => setPreference('../x' as never, 'app')).toThrow()
   })
 })
@@ -163,11 +168,14 @@ describe('Node.js release picking', () => {
     const sums = `${a}  node-v1.0.0.tar.gz\n${b}  node-v1.0.0-win-x64.zip\n`
     expect(shasumFor(sums, 'node-v1.0.0-win-x64.zip')).toBe('b'.repeat(64))
     expect(shasumFor(sums, 'nope.zip')).toBeNull()
+    // rustup's .sha256 format, and uv's
+    expect(shasumFor(`${a} *./rustup-init\n`)).toBe(a)
+    expect(shasumFor(`${a}  uv-x86_64-pc-windows-msvc.zip\n`, 'uv-x86_64-pc-windows-msvc.zip')).toBe(a)
   })
 })
 
 // Exercises the real download/verify/unpack path against a fake nodejs.org.
-describe.skipIf(process.platform === 'win32')('downloadNode', () => {
+describe.skipIf(process.platform === 'win32')('installNode', () => {
   const version = 'v24.11.0'
   const dist = nodeDistFor(version)
 
@@ -199,7 +207,7 @@ describe.skipIf(process.platform === 'win32')('downloadNode', () => {
     const sha = createHash('sha256').update(archive).digest('hex')
     const deps = path.join(tmp, 'deps')
     const log: string[] = []
-    const exe = await downloadNode(deps, (l) => log.push(l), { fetch: fakeFetch(archive, sha) })
+    const exe = await installNode({ dir: deps, log: (l) => log.push(l), fetch: fakeFetch(archive, sha) })
     expect(exe).toBe(path.join(deps, 'node', 'bin', 'node'))
     expect(fs.existsSync(exe)).toBe(true)
     // No leftovers from the download
@@ -210,7 +218,128 @@ describe.skipIf(process.platform === 'win32')('downloadNode', () => {
   it('refuses a download whose checksum does not match', async () => {
     const { archive } = fakeDist()
     const deps = path.join(tmp, 'deps')
-    await expect(downloadNode(deps, () => {}, { fetch: fakeFetch(archive, '0'.repeat(64)) })).rejects.toThrow(/checksum/)
+    await expect(installNode({ dir: deps, log: () => {}, fetch: fakeFetch(archive, '0'.repeat(64)) })).rejects.toThrow(/checksum/)
     expect(fs.existsSync(path.join(deps, 'node'))).toBe(false)
+  })
+})
+
+describe('tool definitions', () => {
+  it('picks the 64-bit MinGit zip, not busybox or 32-bit', () => {
+    const assets = ['MinGit-2.47.1-32-bit.zip', 'MinGit-2.47.1-busybox-64-bit.zip', 'MinGit-2.47.1-64-bit.zip', 'MinGit-2.47.1-arm64.zip']
+      .map((name) => ({ name, browser_download_url: `https://x/${name}`, digest: null }))
+    expect(pickMinGitAsset(assets, 'x64')?.name).toBe('MinGit-2.47.1-64-bit.zip')
+    expect(pickMinGitAsset(assets, 'arm64')?.name).toBe('MinGit-2.47.1-arm64.zip')
+  })
+
+  it('names uv and rustup downloads per platform', () => {
+    expect(uvAssetFor('win32', 'x64')).toBe('uv-x86_64-pc-windows-msvc.zip')
+    expect(uvAssetFor('linux', 'arm64')).toBe('uv-aarch64-unknown-linux-gnu.tar.gz')
+    expect(rustTriple('win32', 'x64')).toBe('x86_64-pc-windows-msvc')
+  })
+
+  it('ignores the Microsoft Store python stub', () => {
+    expect(TOOLS.python.ignore!('C:\\Users\\U\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe')).toBe(true)
+    expect(TOOLS.python.ignore!('C:\\Python313\\python.exe')).toBe(false)
+  })
+
+  it('keeps private copies\' homes and caches inside the deps folder', () => {
+    for (const id of Object.keys(TOOLS) as (keyof typeof TOOLS)[]) {
+      for (const v of Object.values(TOOLS[id].appEnv(tmp))) {
+        if (path.isAbsolute(v)) expect(isInside(v, tmp), `${id}: ${v}`).toBe(true)
+      }
+      for (const d of TOOLS[id].appPathDirs(tmp)) expect(isInside(d, tmp), `${id}: ${d}`).toBe(true)
+    }
+  })
+
+  it('finds the newest uv-managed python', () => {
+    const win = process.platform === 'win32'
+    for (const v of ['cpython-3.12.8-x', 'cpython-3.13.1-x']) {
+      const d = path.join(tmp, 'python', v, win ? '' : 'bin')
+      fs.mkdirSync(d, { recursive: true })
+      fs.writeFileSync(path.join(d, win ? 'python.exe' : 'python3'), '')
+    }
+    expect(findAppPython(tmp)).toContain('cpython-3.13.1-x')
+  })
+})
+
+describe('toolEnv', () => {
+  const st = (active: 'system' | 'app' | null, sys?: string) => ({
+    system: sys ? { path: sys } : null, app: null, preferred: 'auto' as const, active, name: '', installable: true,
+  })
+
+  it('adds private copies with their env, and system copies by folder', () => {
+    const tools = { node: st('system', path.join('/opt/node/bin', 'node')), git: st(null), python: st(null), rust: st('app') }
+    const { pathDirs, env } = toolEnv(tools, tmp)
+    expect(pathDirs).toEqual([path.join('/opt/node/bin'), path.join(appRustDir(tmp), 'cargo', 'bin')])
+    expect(env.CARGO_HOME).toBe(path.join(appRustDir(tmp), 'cargo'))
+    expect(env.RUSTUP_HOME).toBe(path.join(appRustDir(tmp), 'rustup'))
+    expect(env.npm_config_cache).toBeUndefined()
+  })
+})
+
+// Python and Rust installs against fake download servers and fake installers
+// (shell scripts standing in for uv and rustup-init).
+describe.skipIf(process.platform === 'win32')('private Python and Rust installs', () => {
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
+  const serve = (files: Record<string, Buffer | string>): FetchLike => async (url) => {
+    const key = Object.keys(files).find((k) => url.endsWith(k))
+    return key ? new Response(typeof files[key] === 'string' ? files[key] : new Uint8Array(files[key] as Buffer)) : new Response('', { status: 404 })
+  }
+
+  it('installs uv, then Python through it, all inside the deps folder', async () => {
+    const asset = uvAssetFor()
+    const root = asset.replace(/\.tar\.gz$/, '')
+    const src = path.join(tmp, 'src')
+    fs.mkdirSync(path.join(src, root), { recursive: true })
+    // Fake uv: `uv python install --install-dir DIR` creates a CPython there.
+    fs.writeFileSync(path.join(src, root, 'uv'), [
+      '#!/bin/sh',
+      'test "$UV_CACHE_DIR" != "" || exit 3',
+      'mkdir -p "$4/cpython-3.13.1-test/bin" && printf "#!/bin/sh\\necho Python 3.13.1\\n" > "$4/cpython-3.13.1-test/bin/python3"',
+      'chmod +x "$4/cpython-3.13.1-test/bin/python3"',
+    ].join('\n'), { mode: 0o755 })
+    const tgz = path.join(tmp, asset)
+    execFileSync('tar', ['-czf', tgz, '-C', src, root])
+    const archive = fs.readFileSync(tgz)
+
+    const deps = path.join(tmp, 'deps')
+    configureDeps(deps)
+    await installTool('python', () => {}, undefined, serve({ [`${asset}.sha256`]: `${sha(archive)}  ${asset}\n`, [asset]: archive }))
+    expect(findAppPython(deps)).toBe(path.join(deps, 'python', 'cpython-3.13.1-test', 'bin', 'python3'))
+    expect(fs.existsSync(path.join(deps, 'uv', 'uv'))).toBe(true)
+    const tools = await toolStatuses()
+    expect(tools.python.app?.version).toBe('3.13.1')
+  })
+
+  it('runs rustup-init with RUSTUP_HOME and CARGO_HOME in the deps folder', async () => {
+    const init = Buffer.from([
+      '#!/bin/sh',
+      'case "$*" in *--no-modify-path*) ;; *) exit 4;; esac',
+      'mkdir -p "$CARGO_HOME/bin" "$RUSTUP_HOME"',
+      'printf "#!/bin/sh\\necho cargo 1.90.0\\n" > "$CARGO_HOME/bin/cargo" && chmod +x "$CARGO_HOME/bin/cargo"',
+    ].join('\n'))
+    const deps = path.join(tmp, 'deps')
+    configureDeps(deps)
+    await installTool('rust', () => {}, undefined, serve({ 'rustup-init.sha256': `${sha(init)} *./rustup-init\n`, 'rustup-init': init }))
+    expect(fs.existsSync(path.join(deps, 'rust', 'cargo', 'bin', 'cargo'))).toBe(true)
+    expect(fs.existsSync(path.join(deps, 'rust', 'rustup'))).toBe(true)
+    expect((await toolStatuses()).rust.app?.version).toBe('1.90.0')
+  })
+
+  it('cleans up after a failed installer', async () => {
+    const init = Buffer.from('#!/bin/sh\nexit 1\n')
+    const deps = path.join(tmp, 'deps')
+    configureDeps(deps)
+    await expect(installTool('rust', () => {}, undefined, serve({ 'rustup-init.sha256': `${sha(init)} *./rustup-init\n`, 'rustup-init': init })))
+      .rejects.toThrow(/exited with code 1/)
+    expect(fs.readdirSync(deps).filter((n) => n.startsWith('.download-'))).toEqual([])
+  })
+})
+
+describe('uninstaller', () => {
+  it('unlinks every agent\'s .ssh junction before deleting app data', () => {
+    const nsh = fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8')
+    for (const id of AGENT_IDS) expect(nsh).toContain(`RMDir "$APPDATA\\tri-agent\\sandbox\\${id}\\.ssh"`)
+    expect(nsh.indexOf('sandbox')).toBeLessThan(nsh.indexOf('RMDir /r'))
   })
 })

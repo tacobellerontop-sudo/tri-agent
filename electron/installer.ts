@@ -1,4 +1,3 @@
-import { spawn, ChildProcess } from 'child_process'
 import * as fs from 'fs'
 import * as path from 'path'
 import { AGENT_PACKAGES, type AgentId } from './packages'
@@ -8,14 +7,19 @@ import {
   appNpmPrefix,
   depsDir,
   ensureNode,
+  installTool,
+  invalidate,
   npmCliFor,
   report,
+  toolEnv,
+  toolStatuses,
+  type ToolId,
 } from './deps'
+import { runLogged, type InstallCtx } from './fetcher'
+import { isWindows } from './probe'
 
 export { AGENT_PACKAGES, type AgentId }
 export { npmGlobalBinDir, pickWindowsExecutable } from './deps'
-
-const isWindows = process.platform === 'win32'
 
 // ── Detection ────────────────────────────────────────
 
@@ -46,8 +50,33 @@ export function npmInstallArgs(pkg: string, dir: string): string[] {
   ]
 }
 
-let activeInstall: ChildProcess | null = null
+/** Copy of env with `dirs` put first on PATH (whatever case the PATH key has). */
+export function withPathFirst(env: NodeJS.ProcessEnv, dirs: string[]): NodeJS.ProcessEnv {
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+  const out = { ...env }
+  out[pathKey] = [...new Set(dirs), env[pathKey]].filter(Boolean).join(path.delimiter)
+  return out
+}
+
 let activeAbort: AbortController | null = null
+
+/** Run one install at a time; `cancelInstall` aborts it. */
+function runInstall(
+  work: (log: (s: string) => void, signal: AbortSignal) => Promise<void>,
+  onData: (chunk: string) => void,
+  onDone: (success: boolean, err?: string) => void,
+) {
+  if (activeAbort) return onDone(false, 'another install is running')
+  const abort = new AbortController()
+  activeAbort = abort
+  work(onData, abort.signal).then(
+    () => onDone(true),
+    (err) => onDone(false, abort.signal.aborted ? 'cancelled' : err instanceof Error ? err.message : String(err)),
+  ).finally(() => {
+    if (activeAbort === abort) activeAbort = null
+    invalidate()
+  })
+}
 
 /**
  * Install a private copy of an agent into tri-agent's folder. Uses the Node.js
@@ -58,76 +87,45 @@ export function installAgent(
   agentId: AgentId,
   onData: (chunk: string) => void,
   onDone: (success: boolean, err?: string) => void,
-): () => void {
+) {
   const { pkg } = AGENT_PACKAGES[agentId]
-  const abort = new AbortController()
-  activeAbort = abort
-  let finished = false
-  const done = (ok: boolean, err?: string) => {
-    if (finished) return
-    finished = true
-    if (activeAbort === abort) activeAbort = null
-    activeInstall = null
-    onDone(ok, err)
-  }
-
-  void (async () => {
-    let node: string
-    try {
-      node = await ensureNode(onData, abort.signal)
-    } catch (err) {
-      return done(false, abort.signal.aborted ? 'cancelled' : err instanceof Error ? err.message : String(err))
-    }
-    if (abort.signal.aborted) return done(false, 'cancelled')
-
+  runInstall(async (log, signal) => {
+    const node = await ensureNode(log, signal)
     const dir = depsDir()
     fs.mkdirSync(dir, { recursive: true })
-    onData(`installing ${pkg} into ${appNpmPrefix(dir)}\n`)
+    log(`installing ${pkg} into ${appNpmPrefix(dir)}\n`)
+
+    // Postinstall scripts run with the same tools the agent will get.
+    const te = toolEnv(await toolStatuses(), dir)
+    const env = withPathFirst({ ...process.env, ...te.env, npm_config_update_notifier: 'false' }, [path.dirname(node), ...te.pathDirs])
+    const ctx: InstallCtx = { dir, log, signal }
+    const args = npmInstallArgs(pkg, dir)
 
     // Run npm through the chosen node directly, so the install doesn't depend
     // on which npm (if any) is first on PATH. npm-cli.js ships beside node in
     // both the official installer and the zip.
     const npmCli = npmCliFor(node)
-    const nodeDir = path.dirname(node)
-    const env = withPathFirst({ ...process.env, npm_config_update_notifier: 'false' }, [nodeDir])
-    const args = npmInstallArgs(pkg, dir)
-    const proc = fs.existsSync(npmCli)
-      ? spawn(node, [npmCli, ...args], { stdio: 'pipe', env, windowsHide: true })
-      // Some Node setups (e.g. Volta shims) keep npm elsewhere. Since Node
-      // 20.12.2 (CVE-2024-27980) a .cmd needs shell: true; the args are our
-      // own constants and paths under the app's folder.
-      : spawn(isWindows ? 'npm.cmd' : 'npm', args.map((a) => (isWindows && /\s/.test(a) ? `"${a}"` : a)), {
-          stdio: 'pipe', env, shell: isWindows, windowsHide: true,
-        })
-    activeInstall = proc
+    if (fs.existsSync(npmCli)) return runLogged(ctx, node, [npmCli, ...args], { env })
+    // Some Node setups (e.g. Volta shims) keep npm elsewhere. Since Node
+    // 20.12.2 (CVE-2024-27980) a .cmd needs shell: true; the args are our
+    // own constants and paths under the app's folder.
+    return runLogged(ctx, isWindows ? 'npm.cmd' : 'npm', args.map((a) => (isWindows && /\s/.test(a) ? `"${a}"` : a)), {
+      env, shell: isWindows,
+    })
+  }, onData, onDone)
+}
 
-    proc.stdout?.on('data', (d: Buffer) => onData(d.toString()))
-    proc.stderr?.on('data', (d: Buffer) => onData(d.toString()))
-    proc.on('error', (err) => done(false, err.message))
-    proc.on('close', (code) => done(code === 0, code !== 0 ? (abort.signal.aborted ? 'cancelled' : `exited with code ${code}`) : undefined))
-  })()
-
-  return cancelInstall
+/** Install tri-agent's own copy of a developer tool (Node.js, Git, Python, Rust). */
+export function installToolTask(
+  id: ToolId,
+  onData: (chunk: string) => void,
+  onDone: (success: boolean, err?: string) => void,
+) {
+  runInstall((log, signal) => installTool(id, log, signal), onData, onDone)
 }
 
 export function cancelInstall() {
   activeAbort?.abort()
-  const proc = activeInstall
-  activeInstall = null
-  if (!proc?.pid) return
-  if (isWindows) {
-    spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {})
-  } else {
-    try { proc.kill() } catch {}
-  }
-}
-
-/** Copy of env with `dirs` put first on PATH (whatever case the PATH key has). */
-export function withPathFirst(env: NodeJS.ProcessEnv, dirs: string[]): NodeJS.ProcessEnv {
-  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
-  const out = { ...env }
-  out[pathKey] = [...new Set(dirs), env[pathKey]].filter(Boolean).join(path.delimiter)
-  return out
 }
 
 // ── Sandbox ──────────────────────────────────────────

@@ -9,10 +9,11 @@ import {
   checkAllInstalled,
   checkInstalled,
   installAgent,
+  installToolTask,
   cancelInstall,
   type AgentId,
 } from './installer'
-import { configureDeps, defaultDepsDir, depsDir, report as depsReport, setPreference, type SourcePref } from './deps'
+import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setPreference, type SourcePref } from './deps'
 
 process.env.APP_ROOT = join(__dirname, '..')
 
@@ -196,9 +197,21 @@ function setupIpc() {
   ipcMain.handle('deps-report', () => depsReport())
 
   ipcMain.handle('deps-set-source', (_e, target: string, pref: SourcePref) => {
-    if (target !== 'node' && !isAgentId(target)) throw new Error(`unknown dependency: ${target}`)
+    if (!isToolId(target) && !isAgentId(target)) throw new Error(`unknown dependency: ${target}`)
     setPreference(target, pref)
     return depsReport()
+  })
+
+  // Same progress events as install-agent
+  ipcMain.handle('install-tool', (_e, toolId: string) => {
+    if (!isToolId(toolId)) return { success: false, error: `unknown tool: ${toolId}` }
+    return new Promise<{ success: boolean; error?: string }>((resolve) => {
+      installToolTask(
+        toolId,
+        (chunk) => win?.webContents.send('install-data', chunk),
+        (success, err) => resolve({ success, error: err }),
+      )
+    })
   })
 
   ipcMain.handle('deps-open-folder', async () => {

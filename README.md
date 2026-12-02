@@ -18,29 +18,49 @@ the ones you don't. See [Dependencies](#dependencies).
 
 ## Dependencies
 
-Each agent, and the Node.js that runs npm-installed agents, can come from one
-of two places. The launcher shows which one is in use and lets you switch:
+tri-agent's dependencies are the agent CLIs and the developer tools the agents
+use: **Node.js + npm**, **Git**, **Python** and **Rust**. Each one can come
+from one of two places, and the launcher shows which is in use and lets you
+switch (the agent's "source" toggle, and "manage tools" for the rest):
 
-- **this pc**: an install tri-agent found on your machine. It looks on `PATH`,
-  in npm's global folder, and where each CLI's own installer puts it
-  (`~\.local\bin` for Claude Code's native installer, `~\.opencode\bin`,
-  scoop, pnpm, Volta, bun). Node.js is looked for on `PATH`, in
-  `Program Files\nodejs` and in nvm-windows' folder, and must be 18 or newer.
-- **tri-agent copy**: a private install in `%LOCALAPPDATA%\tri-agent\deps`.
-  Installing an agent from the launcher puts it there with
-  `npm install --global --prefix deps\npm` and its own npm cache in
-  `deps\npm-cache`, so nothing is added to your global npm folder, npm cache
-  or `PATH`. If there's no usable Node.js on the machine (or you pick
-  tri-agent's own), the latest Node.js LTS is downloaded from nodejs.org,
-  checked against its published SHA-256, and unpacked to `deps\node`.
+- **this pc**: an install tri-agent found on your machine. It looks on `PATH`
+  and in each tool's usual install folders: `~\.local\bin` (Claude Code's
+  native installer), `~\.opencode\bin`, npm's global folder, scoop, pnpm,
+  Volta, bun, `Program Files\nodejs`, nvm-windows, `Program Files\Git`,
+  `Programs\Python\Python3*`, `~\.cargo\bin`. Each candidate is run with
+  `--version` to make sure it works (the Microsoft Store `python.exe` stub is
+  skipped, and Node.js must be 18+).
+- **tri-agent copy**: a private install under `%LOCALAPPDATA%\tri-agent\deps`:
+
+  | Folder | What | From |
+  | --- | --- | --- |
+  | `node\` | Node.js LTS with npm | nodejs.org zip, checked against `SHASUMS256.txt` |
+  | `npm\`, `npm-cache\` | agent CLIs (`npm install --global --prefix deps\npm`) and npm's cache | npm |
+  | `git\` | MinGit (Windows only) | git-for-windows GitHub release, checked against GitHub's sha256 digest |
+  | `uv\`, `python\`, `uv-cache\`, `pip-cache\` | uv, and a CPython it installs | uv GitHub release + `.sha256` |
+  | `rust\rustup\`, `rust\cargo\` | stable Rust (minimal profile), with `RUSTUP_HOME`/`CARGO_HOME` here | `rustup-init` from static.rust-lang.org + `.sha256` |
+
+  Nothing is added to `PATH`, the registry, your global npm folder or your
+  home folder. When an agent runs, tri-agent puts the chosen tools first on
+  that process's `PATH` and points their caches and homes (`npm_config_cache`,
+  `CARGO_HOME`, `RUSTUP_HOME`, `UV_*`, `PIP_CACHE_DIR`) at the deps folder, so
+  what the agent installs with them stays there too.
 
 By default tri-agent uses what it finds on the machine and falls back to its
-own copy. Your picks are saved in `deps\settings.json`.
+own copy. Installing an agent when there's no usable Node.js fetches a private
+Node.js first. Your picks are saved in `deps\settings.json`. Rust on Windows
+also needs the Visual Studio C++ Build Tools for linking, which tri-agent
+doesn't install.
 
-Uninstalling tri-agent deletes `%LOCALAPPDATA%\tri-agent\deps` (see
-`build/installer.nsh`); installs it found on your machine are never touched.
-The portable `.exe` has no uninstaller, so delete that folder by hand (the
-launcher's "tri-agent's folder" link opens it). Auto-updates keep it.
+### Uninstalling
+
+The uninstaller removes `%LOCALAPPDATA%\tri-agent\deps` and
+`%APPDATA%\tri-agent` (chat history and each agent's sandboxed home with its
+sign-ins); see `build/installer.nsh`. It unlinks the sandboxes' `.ssh`
+junctions first so your real keys are never touched, and does nothing during
+auto-updates. Tools and CLIs it found on your machine are left alone. The
+portable `.exe` has no uninstaller: delete those two folders by hand ("open
+tri-agent's folder" under "manage tools" opens the first).
 
 ## How each agent is driven
 
@@ -100,7 +120,7 @@ macOS/Linux for development, but no installers are built for them.
 
 ```
 build/
-  installer.nsh    NSIS uninstall step that removes tri-agent's deps folder
+  installer.nsh    NSIS uninstall step that removes tri-agent's deps folder safely
 shared/
   chat.ts          chat event/item types and the transcript reducer (main + renderer)
   deps.ts          dependency report types (main + renderer)
@@ -113,7 +133,10 @@ electron/
   login.ts         sign-in console window
   agent-args.ts    cmd.exe quoting and line-splitting helpers (unit tested)
   packages.ts      agent ids, npm packages and commands
-  deps.ts          finds system vs tri-agent copies of Node.js and the CLIs; private Node.js download
+  deps.ts          system vs tri-agent copies of tools and CLIs, settings, agent env
+  tools.ts         Node.js, Git, Python, Rust: detection and private installs
+  fetcher.ts       verified downloads, unpacking, running installers
+  probe.ts         PATH lookups and version probes
   installer.ts     installs a CLI into tri-agent's folder, sandbox env
 src/
   App.tsx          launcher ↔ chat screens

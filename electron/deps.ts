@@ -1,35 +1,34 @@
-// Where tri-agent gets Node.js and the agent CLIs from.
+// Where tri-agent gets its dependencies: the agent CLIs and the developer
+// tools they use (Node.js + npm, Git, Python, Rust; see tools.ts).
 //
-// Each dependency has up to two sources:
-//   system: already installed on this PC (PATH, npm's global folder, or the
-//           place the tool's own installer uses)
+// Each one has up to two sources:
+//   system: already installed on this PC (PATH, or where its usual
+//           installers put it)
 //   app:    a private copy tri-agent installed into its own folder (depsDir)
 //
-// Private copies never touch global npm, PATH or the user's home: Node.js is
-// unpacked into depsDir/node, the CLIs are installed with
-// `npm install --global --prefix depsDir/npm`, and npm's cache is
-// depsDir/npm-cache. Deleting depsDir removes all of it, and the Windows
-// uninstaller does exactly that (build/installer.nsh).
-import { execFile } from 'child_process'
-import { createHash } from 'crypto'
-import { promisify } from 'util'
+// Private copies never touch global npm, PATH, the registry or the user's
+// home: everything, including the tools' caches, lives under depsDir, and
+// deleting it removes all of it. The Windows uninstaller does exactly that
+// (build/installer.nsh).
 import * as fs from 'fs'
 import * as path from 'path'
 import { AGENT_IDS, AGENT_PACKAGES, type AgentId } from './packages'
-import type { DepStatus, DepsReport, Found, Source, SourcePref } from '../shared/deps'
+import {
+  TOOL_IDS, type DepStatus, type DepsReport, type Found, type Source, type SourcePref, type ToolId, type ToolStatus,
+} from '../shared/deps'
+import { execFileAsync, exeNames, findOnPath, firstExisting, isFile, isInside, isWindows, onPath } from './probe'
+import { TOOLS, MIN_NODE_MAJOR } from './tools'
+import type { FetchLike, InstallCtx, Log } from './fetcher'
 
-const execFileAsync = promisify(execFile)
-const isWindows = process.platform === 'win32'
-
-export type { DepStatus, DepsReport, Found, Source, SourcePref }
+export type { DepStatus, DepsReport, Found, Source, SourcePref, ToolId, ToolStatus, FetchLike }
+export { exeNames, isInside, pickWindowsExecutable } from './probe'
+export { MIN_NODE_MAJOR, npmCliFor, parseNodeVersion } from './tools'
+export { shasumFor } from './fetcher'
 
 export interface DepsSettings {
-  node?: SourcePref
+  tools?: Partial<Record<ToolId, SourcePref>>
   agents?: Partial<Record<AgentId, SourcePref>>
 }
-
-/** Agent CLIs need Node 18 or newer. */
-export const MIN_NODE_MAJOR = 18
 
 // ── Paths ────────────────────────────────────────────
 
@@ -47,56 +46,13 @@ export function npmGlobalBinDir(prefix: string, windows = isWindows): string {
   return windows ? prefix : path.join(prefix, 'bin')
 }
 
-export const appNodeDir    = (depsDir: string) => path.join(depsDir, 'node')
-export const appNpmPrefix  = (depsDir: string) => path.join(depsDir, 'npm')
-export const appNpmCache   = (depsDir: string) => path.join(depsDir, 'npm-cache')
-
-/** node executable inside an unpacked Node.js distribution. */
-export function nodeExeIn(distDir: string, windows = isWindows): string {
-  return windows ? path.join(distDir, 'node.exe') : path.join(distDir, 'bin', 'node')
-}
-
-/** npm's entry script that ships next to a given node executable. */
-export function npmCliFor(nodeExe: string, windows = isWindows): string {
-  const dir = path.dirname(nodeExe)
-  return windows
-    ? path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    : path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
-}
-
-/** Names an executable can have on disk, in order of preference. */
-export function exeNames(cmd: string, windows = isWindows): string[] {
-  return windows ? [`${cmd}.exe`, `${cmd}.cmd`, `${cmd}.bat`] : [cmd]
-}
-
-/** Is `p` inside `dir` (or equal to it)? Case-insensitive on Windows. */
-export function isInside(p: string, dir: string, windows = isWindows): boolean {
-  const norm = (s: string) => {
-    const r = path.resolve(s)
-    return windows ? r.toLowerCase() : r
-  }
-  const rel = path.relative(norm(dir), norm(p))
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
-}
+export const appNpmPrefix = (dir: string) => path.join(dir, 'npm')
+export const appNpmCache  = (dir: string) => path.join(dir, 'npm-cache')
 
 /**
- * From `where` output, pick the file Windows can actually launch.
- * npm writes three shims per bin (`claude` for sh, `claude.cmd`, `claude.ps1`);
- * only .exe/.cmd/.bat are runnable without a shell, and .exe is preferred.
- */
-export function pickWindowsExecutable(candidates: string[]): string | null {
-  const clean = candidates.map((c) => c.trim()).filter(Boolean)
-  for (const ext of ['.exe', '.cmd', '.bat']) {
-    const hit = clean.find((c) => c.toLowerCase().endsWith(ext))
-    if (hit) return hit
-  }
-  return null
-}
-
-/**
- * Folders where each CLI's own installers, and the usual package managers,
- * put executables. Checked after PATH, so an install still counts when its
- * folder isn't on tri-agent's PATH (e.g. PATH changed after Windows logon).
+ * Folders where each CLI's own installer, and the usual package managers, put
+ * executables. Checked after PATH, so an install still counts when its folder
+ * isn't on tri-agent's PATH (e.g. PATH changed after Windows logon).
  */
 export function commonAgentDirs(agent: AgentId, env: NodeJS.ProcessEnv = process.env, windows = isWindows): string[] {
   const home = env.USERPROFILE || env.HOME || ''
@@ -127,35 +83,7 @@ export function commonAgentDirs(agent: AgentId, env: NodeJS.ProcessEnv = process
   return [...new Set(dirs)]
 }
 
-/** Common Node.js install locations, checked after PATH. */
-export function commonNodeDirs(env: NodeJS.ProcessEnv = process.env, windows = isWindows): string[] {
-  const dirs: string[] = []
-  if (windows) {
-    if (env.NVM_SYMLINK) dirs.push(env.NVM_SYMLINK)
-    if (env.ProgramFiles) dirs.push(path.join(env.ProgramFiles, 'nodejs'))
-    if (env['ProgramFiles(x86)']) dirs.push(path.join(env['ProgramFiles(x86)']!, 'nodejs'))
-    if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'Programs', 'nodejs'))
-    if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'Volta', 'bin'))
-  } else {
-    dirs.push('/usr/local/bin', '/usr/bin', '/opt/homebrew/bin')
-  }
-  return dirs
-}
-
-export function commonGitDirs(env: NodeJS.ProcessEnv = process.env, windows = isWindows): string[] {
-  if (!windows) return ['/usr/bin', '/usr/local/bin', '/opt/homebrew/bin']
-  const dirs: string[] = []
-  for (const pf of [env.ProgramFiles, env['ProgramFiles(x86)']]) if (pf) dirs.push(path.join(pf, 'Git', 'cmd'))
-  if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'Programs', 'Git', 'cmd'))
-  return dirs
-}
-
 // ── Pure decisions ───────────────────────────────────
-
-export function parseNodeVersion(v: string): { major: number; minor: number; patch: number } | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim())
-  return m ? { major: +m[1], minor: +m[2], patch: +m[3] } : null
-}
 
 /** Which copy to use, given the user's choice and what's available. */
 export function chooseSource(pref: SourcePref, hasSystem: boolean, hasApp: boolean): Source | null {
@@ -165,16 +93,20 @@ export function chooseSource(pref: SourcePref, hasSystem: boolean, hasApp: boole
 }
 
 const isPref = (v: unknown): v is SourcePref => v === 'auto' || v === 'system' || v === 'app'
+export const isToolId = (v: unknown): v is ToolId => (TOOL_IDS as unknown[]).includes(v)
+const isAgent = (v: unknown): v is AgentId => (AGENT_IDS as unknown[]).includes(v)
 
 export function readSettings(file: string): DepsSettings {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
     const out: DepsSettings = {}
-    if (isPref(raw?.node)) out.node = raw.node
-    if (raw?.agents && typeof raw.agents === 'object') {
-      out.agents = {}
-      for (const id of AGENT_IDS) if (isPref(raw.agents[id])) out.agents[id] = raw.agents[id]
+    const pick = <K extends string>(obj: unknown, ids: K[]) => {
+      const res: Partial<Record<K, SourcePref>> = {}
+      if (obj && typeof obj === 'object') for (const id of ids) if (isPref((obj as any)[id])) res[id] = (obj as any)[id]
+      return res
     }
+    if (raw?.tools) out.tools = pick(raw.tools, TOOL_IDS)
+    if (raw?.agents) out.agents = pick(raw.agents, AGENT_IDS)
     return out
   } catch {
     return {}
@@ -187,48 +119,6 @@ export function writeSettings(file: string, settings: DepsSettings) {
 }
 
 // ── Probing the system ───────────────────────────────
-
-function firstExisting(dirs: string[], names: string[], exclude?: string): string | null {
-  for (const dir of dirs) {
-    for (const name of names) {
-      const full = path.join(dir, name)
-      if ((!exclude || !isInside(full, exclude)) && isFile(full)) return full
-    }
-  }
-  return null
-}
-
-function isFile(p: string) {
-  try { return fs.statSync(p).isFile() } catch { return false }
-}
-
-/** Every match for `cmd` on PATH, in PATH order. */
-async function onPath(cmd: string): Promise<string[]> {
-  try {
-    const { stdout } = await execFileAsync(isWindows ? 'where' : 'which', isWindows ? [cmd] : ['-a', cmd], {
-      timeout: 10000,
-      windowsHide: true,
-    })
-    return stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  } catch {
-    return []
-  }
-}
-
-/** First runnable match on PATH that isn't inside `exclude`. */
-async function findOnPath(cmd: string, exclude?: string): Promise<string | null> {
-  const hits = (await onPath(cmd)).filter((p) => !exclude || !isInside(p, exclude))
-  return isWindows ? pickWindowsExecutable(hits) : hits[0] ?? null
-}
-
-async function nodeVersion(exe: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(exe, ['--version'], { timeout: 10000, windowsHide: true })
-    return stdout.trim() || undefined
-  } catch {
-    return undefined
-  }
-}
 
 let systemNpmPrefix: Promise<string | null> | null = null
 
@@ -244,58 +134,45 @@ function npmGlobalPrefix(): Promise<string | null> {
   return systemNpmPrefix
 }
 
-export async function findSystemAgent(agent: AgentId, depsDir: string): Promise<Found | null> {
+export async function findSystemAgent(agent: AgentId, dir: string): Promise<Found | null> {
   const { cmd } = AGENT_PACKAGES[agent]
-  const names = exeNames(cmd)
-
-  const hit = await findOnPath(cmd, depsDir)
+  const hit = await findOnPath(cmd, dir)
   if (hit) return { path: hit }
 
   const dirs = commonAgentDirs(agent)
   const prefix = await npmGlobalPrefix()
   if (prefix) dirs.unshift(npmGlobalBinDir(prefix))
-  const found = firstExisting(dirs, names, depsDir)
+  const found = firstExisting(dirs, exeNames(cmd), dir)
   return found ? { path: found } : null
 }
 
-export function findAppAgent(agent: AgentId, depsDir: string): Found | null {
-  const { cmd } = AGENT_PACKAGES[agent]
-  const found = firstExisting([npmGlobalBinDir(appNpmPrefix(depsDir))], exeNames(cmd))
+export function findAppAgent(agent: AgentId, dir: string): Found | null {
+  const found = firstExisting([npmGlobalBinDir(appNpmPrefix(dir))], exeNames(AGENT_PACKAGES[agent].cmd))
   return found ? { path: found } : null
 }
 
-async function findSystemNode(depsDir: string): Promise<{ found: Found | null; note?: string }> {
+/** First copy of a tool on PATH or in its usual folders that actually runs. */
+async function findSystemTool(id: ToolId, dir: string): Promise<{ found: Found | null; note?: string }> {
+  const def = TOOLS[id]
+  const names = isWindows ? [`${def.cmd}.exe`] : [def.cmd]
   const candidates = [
-    ...(await onPath('node')).filter((p) => !isWindows || p.toLowerCase().endsWith('.exe')),
-    ...commonNodeDirs().map((d) => nodeExeInDir(d)),
-  ].filter((p) => !isInside(p, depsDir) && isFile(p))
+    ...(await onPath(def.cmd)).filter((p) => !isWindows || p.toLowerCase().endsWith('.exe')),
+    ...def.commonDirs(process.env).map((d) => path.join(d, names[0])),
+  ].filter((p) => !isInside(p, dir) && !def.ignore?.(p) && isFile(p))
 
   let note: string | undefined
-  for (const exe of [...new Set(candidates)]) {
-    const version = await nodeVersion(exe)
-    const v = version && parseNodeVersion(version)
-    if (v && v.major >= MIN_NODE_MAJOR) return { found: { path: exe, version } }
-    if (version) note ??= `Node ${version} at ${exe} is too old (needs ${MIN_NODE_MAJOR}+)`
+  for (const file of [...new Set(candidates)]) {
+    const probe = await def.probe(file)
+    if (probe.ok) return { found: { path: file, version: probe.version } }
+    note ??= probe.note
   }
   return { found: null, note }
 }
 
-/** node executable directly inside a bin-style folder (not a distribution root). */
-function nodeExeInDir(dir: string) {
-  return path.join(dir, isWindows ? 'node.exe' : 'node')
-}
-
-async function findAppNode(depsDir: string): Promise<Found | null> {
-  const exe = nodeExeIn(appNodeDir(depsDir))
-  if (!isFile(exe)) return null
-  return { path: exe, version: await nodeVersion(exe) }
-}
-
-async function findGit(): Promise<Found | null> {
-  const hit = await findOnPath('git')
-  if (hit) return { path: hit }
-  const found = firstExisting(commonGitDirs(), exeNames('git'))
-  return found ? { path: found } : null
+async function findAppTool(id: ToolId, dir: string): Promise<Found | null> {
+  const file = TOOLS[id].appExe(dir)
+  if (!file) return null
+  return { path: file, version: (await TOOLS[id].probe(file)).version }
 }
 
 // ── The configured instance ──────────────────────────
@@ -305,6 +182,7 @@ let depsDirValue: string | null = null
 /** Called once at startup with tri-agent's dependency folder. */
 export function configureDeps(dir: string) {
   depsDirValue = dir
+  invalidate()
 }
 
 export function depsDir(): string {
@@ -314,183 +192,108 @@ export function depsDir(): string {
 
 const settingsFile = () => path.join(depsDir(), 'settings.json')
 
-export function setPreference(target: 'node' | AgentId, pref: SourcePref) {
+export function setPreference(target: ToolId | AgentId, pref: SourcePref) {
   if (!isPref(pref)) throw new Error(`bad source: ${pref}`)
   const s = readSettings(settingsFile())
-  if (target === 'node') s.node = pref
-  else if ((AGENT_IDS as string[]).includes(target)) s.agents = { ...s.agents, [target]: pref }
+  if (isToolId(target)) s.tools = { ...s.tools, [target]: pref }
+  else if (isAgent(target)) s.agents = { ...s.agents, [target]: pref }
   else throw new Error(`unknown dependency: ${target}`)
   writeSettings(settingsFile(), s)
+  invalidate()
 }
 
 function status(system: Found | null, app: Found | null, preferred: SourcePref, note?: string): DepStatus {
   return { system, app, preferred, active: chooseSource(preferred, !!system, !!app), note }
 }
 
-export async function nodeStatus(): Promise<DepStatus> {
+// Probing runs a handful of `--version`s; reuse the result for a few seconds
+// so opening a chat right after the launcher refreshed doesn't redo it.
+let toolsCache: { at: number; value: Promise<Record<ToolId, ToolStatus>> } | null = null
+
+/** Forget cached tool lookups (after an install or a settings change). */
+export function invalidate() {
+  toolsCache = null
+}
+
+export function toolStatuses(): Promise<Record<ToolId, ToolStatus>> {
+  if (toolsCache && Date.now() - toolsCache.at < 5000) return toolsCache.value
   const dir = depsDir()
-  const pref = readSettings(settingsFile()).node ?? 'auto'
-  const [{ found, note }, app] = await Promise.all([findSystemNode(dir), findAppNode(dir)])
-  return status(found, app, pref, note)
+  const prefs = readSettings(settingsFile()).tools ?? {}
+  const value = Promise.all(TOOL_IDS.map(async (id) => {
+    const [{ found, note }, app] = await Promise.all([findSystemTool(id, dir), findAppTool(id, dir)])
+    const st: ToolStatus = { ...status(found, app, prefs[id] ?? 'auto', note), name: TOOLS[id].name, installable: TOOLS[id].installable }
+    return [id, st] as const
+  })).then((entries) => Object.fromEntries(entries) as Record<ToolId, ToolStatus>)
+  toolsCache = { at: Date.now(), value }
+  value.catch(() => { if (toolsCache?.value === value) toolsCache = null })
+  return value
 }
 
 export async function agentStatus(agent: AgentId): Promise<DepStatus> {
   const dir = depsDir()
   const pref = readSettings(settingsFile()).agents?.[agent] ?? 'auto'
-  const system = await findSystemAgent(agent, dir)
-  return status(system, findAppAgent(agent, dir), pref)
+  return status(await findSystemAgent(agent, dir), findAppAgent(agent, dir), pref)
 }
 
 export async function report(): Promise<DepsReport> {
-  const [node, git, ...agents] = await Promise.all([nodeStatus(), findGit(), ...AGENT_IDS.map(agentStatus)])
+  const [tools, ...agents] = await Promise.all([toolStatuses(), ...AGENT_IDS.map(agentStatus)])
   return {
     depsDir: depsDir(),
-    node,
-    git,
+    tools,
     agents: Object.fromEntries(AGENT_IDS.map((id, i) => [id, agents[i]])) as Record<AgentId, DepStatus>,
   }
+}
+
+/**
+ * PATH folders and env vars that give a process the tools the user picked.
+ * A private copy brings its folders plus env that keeps its caches and homes
+ * (npm cache, CARGO_HOME, uv's dirs) in tri-agent's folder. A system copy
+ * found outside PATH gets its folder added.
+ */
+export function toolEnv(tools: Record<ToolId, ToolStatus>, dir: string): { pathDirs: string[]; env: Record<string, string> } {
+  const pathDirs: string[] = []
+  const env: Record<string, string> = {}
+  for (const id of TOOL_IDS) {
+    const st = tools[id]
+    if (st.active === 'app') {
+      pathDirs.push(...TOOLS[id].appPathDirs(dir))
+      Object.assign(env, TOOLS[id].appEnv(dir))
+    } else if (st.active === 'system') {
+      pathDirs.push(path.dirname(st.system!.path))
+    }
+  }
+  return { pathDirs, env }
 }
 
 export interface ResolvedAgent {
   exe: string
   source: Source
-  /** Folders to put first on the agent's PATH (its own folder, and Node's). */
+  /** Folders to put first on the agent's PATH: its own, then the tools'. */
   pathDirs: string[]
+  /** Env for the private tool copies in use. */
+  env: Record<string, string>
 }
 
 /** The agent executable to launch, per the user's choice, or null if it isn't available. */
 export async function resolveAgent(agent: AgentId): Promise<ResolvedAgent | null> {
-  const st = await agentStatus(agent)
+  const [st, tools] = await Promise.all([agentStatus(agent), toolStatuses()])
   if (!st.active) return null
-  const exe = st[st.active]!.path
-  const pathDirs = [path.dirname(exe)]
-  // npm's .cmd shims run `node`: make sure it's the Node the user chose. A
-  // system CLI keeps using whatever node its own install relies on (PATH).
-  if (st.active === 'app') {
-    const node = await nodeStatus()
-    if (node.active) pathDirs.push(path.dirname(node[node.active]!.path))
-  }
-  return { exe, source: st.active, pathDirs }
+  const file = st[st.active]!.path
+  const te = toolEnv(tools, depsDir())
+  return { exe: file, source: st.active, pathDirs: [path.dirname(file), ...te.pathDirs], env: te.env }
 }
 
-// ── Private Node.js download ─────────────────────────
+// ── Installing private copies ────────────────────────
 
-export interface NodeRelease {
-  version: string
-  files: string[]
-  lts: string | false
-}
-
-/** Name in index.json's `files` list, and the download's file name, for this platform. */
-export function nodeDistFor(version: string, platform = process.platform, arch = process.arch) {
-  const a = arch === 'arm64' ? 'arm64' : 'x64'
-  if (platform === 'win32') return { key: `win-${a}-zip`, file: `node-${version}-win-${a}.zip`, root: `node-${version}-win-${a}` }
-  if (platform === 'darwin') return { key: `osx-${a}-tar`, file: `node-${version}-darwin-${a}.tar.xz`, root: `node-${version}-darwin-${a}` }
-  return { key: `linux-${a}`, file: `node-${version}-linux-${a}.tar.xz`, root: `node-${version}-linux-${a}` }
-}
-
-/** Newest LTS release that has a build for this platform. index.json is newest first. */
-export function pickNodeRelease(index: NodeRelease[], platform = process.platform, arch = process.arch): NodeRelease | null {
-  return index.find((r) => r.lts && r.files.includes(nodeDistFor(r.version, platform, arch).key)) ?? null
-}
-
-/** The expected sha256 for `file` from a SHASUMS256.txt body. */
-export function shasumFor(shasums: string, file: string): string | null {
-  for (const line of shasums.split(/\r?\n/)) {
-    const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim())
-    if (m && m[2] === file) return m[1].toLowerCase()
-  }
-  return null
-}
-
-export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>
-
-const NODE_DIST = 'https://nodejs.org/dist'
-
-/**
- * Download the newest LTS Node.js, check it against nodejs.org's SHASUMS256,
- * and unpack it to depsDir/node. Returns the node executable.
- */
-export async function downloadNode(
-  dir: string,
-  log: (line: string) => void,
-  opts: { fetch?: FetchLike; signal?: AbortSignal } = {},
-): Promise<string> {
-  const doFetch = opts.fetch ?? (globalThis.fetch as FetchLike)
-  const get = async (url: string) => {
-    const res = await doFetch(url, { signal: opts.signal })
-    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
-    return res
-  }
-
-  log('looking up the latest Node.js LTS...\n')
-  const index = (await (await get(`${NODE_DIST}/index.json`)).json()) as NodeRelease[]
-  const release = pickNodeRelease(index)
-  if (!release) throw new Error(`no Node.js LTS build for ${process.platform}-${process.arch}`)
-  const dist = nodeDistFor(release.version)
-
-  const expected = shasumFor(await (await get(`${NODE_DIST}/${release.version}/SHASUMS256.txt`)).text(), dist.file)
-  if (!expected) throw new Error(`${dist.file} is missing from SHASUMS256.txt`)
-
-  fs.mkdirSync(dir, { recursive: true })
-  const work = fs.mkdtempSync(path.join(dir, '.node-download-'))
+/** Install tri-agent's own copy of a tool. */
+export async function installTool(id: ToolId, log: Log, signal?: AbortSignal, fetch?: FetchLike): Promise<void> {
+  const def = TOOLS[id]
+  if (!def.installable) throw new Error(`tri-agent can't install its own ${def.name} on this platform`)
+  const ctx: InstallCtx = { dir: depsDir(), log, signal, fetch }
   try {
-    const archive = path.join(work, dist.file)
-    log(`downloading Node.js ${release.version} into tri-agent's folder...\n`)
-    const res = await get(`${NODE_DIST}/${release.version}/${dist.file}`)
-    const total = Number(res.headers.get('content-length')) || 0
-    const hash = createHash('sha256')
-    const out = fs.createWriteStream(archive)
-    let received = 0
-    let shown = 0
-    try {
-      const reader = res.body!.getReader()
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        hash.update(value)
-        if (!out.write(value)) await new Promise<void>((r) => out.once('drain', () => r()))
-        received += value.length
-        const pct = total ? Math.floor((received / total) * 10) * 10 : 0
-        if (pct > shown) { shown = pct; log(`  ${pct}%\n`) }
-      }
-    } finally {
-      await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())))
-    }
-    if (hash.digest('hex') !== expected) throw new Error('Node.js download failed its checksum; try again')
-
-    log('unpacking...\n')
-    const unpacked = path.join(work, 'x')
-    fs.mkdirSync(unpacked)
-    await extract(archive, unpacked)
-
-    const target = appNodeDir(dir)
-    fs.rmSync(target, { recursive: true, force: true })
-    fs.renameSync(path.join(unpacked, dist.root), target)
-    const exe = nodeExeIn(target)
-    if (!isFile(exe)) throw new Error(`unpacked Node.js has no ${path.basename(exe)}`)
-    log(`✓ Node.js ${release.version} ready\n`)
-    return exe
+    await def.install(ctx)
   } finally {
-    fs.rmSync(work, { recursive: true, force: true })
-  }
-}
-
-async function extract(archive: string, into: string) {
-  if (!isWindows) {
-    await execFileAsync('tar', ['-xJf', archive, '-C', into])
-    return
-  }
-  // Windows 10 1803+ ships bsdtar, which reads zip. Fall back to PowerShell.
-  const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
-  try {
-    await execFileAsync(tar, ['-xf', archive, '-C', into], { windowsHide: true, timeout: 10 * 60_000 })
-  } catch {
-    const ps = `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${into.replace(/'/g, "''")}' -Force`
-    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
-      windowsHide: true,
-      timeout: 10 * 60_000,
-    })
+    invalidate()
   }
 }
 
@@ -499,12 +302,15 @@ async function extract(archive: string, into: string) {
  * tri-agent's own copy, downloading it on first use. Throws if the user asked
  * for the system's Node and there isn't a usable one.
  */
-export async function ensureNode(log: (line: string) => void, signal?: AbortSignal, fetch?: FetchLike): Promise<string> {
-  const st = await nodeStatus()
+export async function ensureNode(log: Log, signal?: AbortSignal, fetch?: FetchLike): Promise<string> {
+  const st = (await toolStatuses()).node
   if (st.active) return st[st.active]!.path
   if (st.preferred === 'system') {
-    throw new Error(st.note ?? `Node.js ${MIN_NODE_MAJOR}+ isn't installed on this PC. Switch Node to tri-agent's own copy, or install Node.js.`)
+    throw new Error(st.note ?? `Node.js ${MIN_NODE_MAJOR}+ isn't installed on this PC. Switch Node.js to tri-agent's own copy, or install Node.js.`)
   }
   if (st.note) log(`${st.note}; using a private copy instead.\n`)
-  return downloadNode(depsDir(), log, { signal, fetch })
+  await installTool('node', log, signal, fetch)
+  const file = TOOLS.node.appExe(depsDir())
+  if (!file) throw new Error('Node.js install finished but node is missing')
+  return file
 }

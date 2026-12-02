@@ -1279,7 +1279,21 @@ html, body {
 .source-toggle button.on { border-color: var(--fg); color: var(--fg); }
 .source-toggle button:disabled { opacity: 0.4; cursor: not-allowed; }
 
+.source-meta {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.source-version {
+  flex-shrink: 0;
+  font-family: 'Cascadia Code', 'Courier New', monospace;
+  font-size: 9.5px;
+  color: var(--fg);
+}
+
 .source-path {
+  min-width: 0;
   font-family: 'Cascadia Code', 'Courier New', monospace;
   font-size: 9.5px;
   color: var(--dim);
@@ -1317,3 +1331,37 @@ html, body {
 
 .runtime-link:hover:not(:disabled) { color: var(--fg); }
 .runtime-link:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── Tools panel ─────────────────────────────────── */
+
+.tools-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: screen-in 0.18s ease both;
+}
+
+.tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tools-intro {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.tool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-note {
+  font-size: 9.5px;
+  color: #9e7a2a;
+}
+
+.tool-install { align-self: flex-start; }
