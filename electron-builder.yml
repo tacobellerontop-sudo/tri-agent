@@ -12,13 +12,10 @@ files:
   - dist/**
   - dist-electron/**
   - package.json
-# node_modules is NOT excluded: electron-builder copies production dependencies
-# (devDependencies are pruned). node-pty is a runtime native module, so
-# excluding node_modules made the packaged app crash on launch.
+# The renderer's libraries are bundled by Vite and the main process has no
+# native modules, so production node_modules only needs to hold what's left.
 
 asar: true
-asarUnpack:
-  - "node_modules/node-pty/**/*"
 
 win:
   target:

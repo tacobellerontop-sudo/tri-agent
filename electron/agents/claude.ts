@@ -1,0 +1,311 @@
+// Claude Code in print mode with stream-json on both stdin and stdout: the same
+// protocol the Claude Agent SDK uses. Permission prompts arrive as
+// `can_use_tool` control requests because of --permission-prompt-tool stdio.
+import { looksLikeAuthError, type ModelOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
+import { contentToText, describeInput, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
+
+interface PendingPermission {
+  input: Record<string, unknown>
+  suggestions?: unknown[]
+}
+
+export class ClaudeAdapter implements AgentAdapter {
+  private reqSeq = 0
+  /** Assistant message ids whose text already arrived as stream deltas. */
+  private streamed = new Set<string>()
+  private newText = false
+  private newThinking = false
+  private pending = new Map<string, PendingPermission>()
+  /** Our own control requests waiting for a reply, by request id. */
+  private calls = new Map<string, (res: { ok: boolean; response?: any; error?: string }) => void>()
+
+  constructor(private opts: AdapterOptions, private io: AdapterIO) {}
+
+  args(): string[] {
+    const a = [
+      '-p',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      '--permission-prompt-tool', 'stdio',
+    ]
+    if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
+    if (this.opts.effort) a.push('--effort', this.opts.effort)
+    if (this.opts.resume) a.push('--resume', this.opts.resume)
+    return a
+  }
+
+  start() {
+    this.control({ subtype: 'initialize' }, (res) => {
+      if (!res.ok || !Array.isArray(res.response?.models)) return
+      this.io.emit({
+        type: 'models',
+        models: res.response.models.map(toModelOption),
+        current: this.opts.model || 'default',
+        effort: this.opts.effort,
+      })
+      this.refreshUsage()
+    })
+  }
+
+  /** Plan limits, session cost and context fill. Asked after start and after each turn. */
+  private refreshUsage() {
+    this.control({ subtype: 'get_usage', skip_behaviors: true }, (res) => {
+      if (res.ok && res.response) this.io.emit({ type: 'usage', usage: claudeUsage(res.response) })
+    })
+    this.control({ subtype: 'get_context_usage', detail: 'summary' }, (res) => {
+      const r = res.response
+      if (res.ok && typeof r?.totalTokens === 'number' && typeof r?.maxTokens === 'number') {
+        this.io.emit({ type: 'usage', usage: { context: { used: r.totalTokens, max: r.maxTokens } } })
+      }
+    })
+  }
+
+  setModel(model: string) {
+    this.control({ subtype: 'set_model', model }, (res) => {
+      if (res.ok) this.io.emit({ type: 'model', model })
+      else this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch to ${model}: ${res.error}` })
+    })
+  }
+
+  setEffort(effort: string) {
+    this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } }, (res) => {
+      if (res.ok) this.io.emit({ type: 'model', effort })
+      else this.io.emit({ type: 'notice', level: 'error', text: `Couldn't set effort to ${effort}: ${res.error}` })
+    })
+  }
+
+  prompt(text: string) {
+    this.io.emit({ type: 'busy', busy: true })
+    this.io.write({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+    })
+  }
+
+  interrupt() {
+    for (const id of [...this.pending.keys()]) this.answer(id, 'deny')
+    this.control({ subtype: 'interrupt' })
+  }
+
+  answer(requestId: string, optionId: string) {
+    const p = this.pending.get(requestId)
+    if (!p) return
+    this.pending.delete(requestId)
+    let response: Record<string, unknown>
+    let label: string
+    if (optionId === 'allow' || optionId === 'always') {
+      response = { behavior: 'allow', updatedInput: p.input }
+      if (optionId === 'always' && p.suggestions?.length) response.updatedPermissions = p.suggestions
+      label = optionId === 'always' ? 'Always allowed' : 'Allowed'
+    } else {
+      response = { behavior: 'deny', message: 'The user denied this action.' }
+      label = 'Denied'
+    }
+    this.io.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+    this.io.emit({ type: 'permission-resolved', requestId, choice: label })
+  }
+
+  handle(msg: any) {
+    switch (msg?.type) {
+      case 'system':
+        if (msg.subtype === 'init' && msg.session_id) this.io.emit({ type: 'session', sessionId: msg.session_id })
+        return
+      case 'stream_event':
+        if (msg.parent_tool_use_id) return // a subagent's inner stream
+        return this.onStreamEvent(msg.event)
+      case 'assistant':
+        if (msg.parent_tool_use_id) return
+        return this.onAssistant(msg.message)
+      case 'user':
+        if (msg.parent_tool_use_id) return
+        return this.onUser(msg.message)
+      case 'rate_limit_event':
+        return this.onRateLimit(msg.rate_limit_info)
+      case 'result':
+        this.io.emit({ type: 'busy', busy: false })
+        this.refreshUsage()
+        if (typeof msg.subtype === 'string' && msg.subtype.startsWith('error')) {
+          const text = Array.isArray(msg.errors) && msg.errors.length ? msg.errors.join('\n') : `Claude stopped (${msg.subtype})`
+          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+        }
+        return
+      case 'control_request':
+        return this.onControlRequest(msg)
+      case 'control_response': {
+        const r = msg.response ?? {}
+        const done = this.calls.get(r.request_id)
+        if (!done) return
+        this.calls.delete(r.request_id)
+        done(r.subtype === 'success' ? { ok: true, response: r.response } : { ok: false, error: String(r.error ?? 'error') })
+        return
+      }
+      case 'control_cancel_request':
+        if (this.pending.delete(msg.request_id)) {
+          this.io.emit({ type: 'permission-resolved', requestId: msg.request_id, choice: 'cancelled' })
+        }
+        return
+    }
+  }
+
+  private onRateLimit(info: any) {
+    if (!info) return
+    const usage: UsageInfo = {}
+    if (info.rateLimitType && typeof info.utilization === 'number') {
+      usage.limits = [{
+        id: info.rateLimitType,
+        label: LIMIT_LABELS[info.rateLimitType] ?? info.rateLimitType,
+        // The event reports a 0-1 fraction; get_usage reports percent.
+        percent: Math.round((info.utilization <= 1 ? info.utilization * 100 : info.utilization)),
+        resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000).toISOString() : undefined,
+      }]
+    }
+    if (info.status === 'rejected') {
+      const when = typeof info.resetsAt === 'number' ? ` until ${new Date(info.resetsAt * 1000).toLocaleString()}` : ''
+      usage.warning = info.errorCode === 'credits_required'
+        ? 'Out of usage credits for this model.'
+        : `Usage limit reached${when}.`
+    } else if (info.status === 'allowed_warning') {
+      usage.warning = `Close to the ${LIMIT_LABELS[info.rateLimitType] ?? 'usage'} limit.`
+    } else {
+      usage.warning = null
+    }
+    this.io.emit({ type: 'usage', usage })
+  }
+
+  private onStreamEvent(ev: any) {
+    if (!ev) return
+    if (ev.type === 'message_start' && ev.message?.id) {
+      this.streamed.add(ev.message.id)
+    } else if (ev.type === 'content_block_start') {
+      if (ev.content_block?.type === 'text') this.newText = true
+      if (ev.content_block?.type === 'thinking') this.newThinking = true
+    } else if (ev.type === 'content_block_delta') {
+      const d = ev.delta
+      if (d?.type === 'text_delta' && d.text) {
+        this.io.emit({ type: 'text', text: d.text, newBlock: this.newText })
+        this.newText = false
+      } else if (d?.type === 'thinking_delta' && d.thinking) {
+        this.io.emit({ type: 'thinking', text: d.thinking, newBlock: this.newThinking })
+        this.newThinking = false
+      }
+    }
+  }
+
+  private onAssistant(message: any) {
+    if (!message) return
+    const blocks: any[] = Array.isArray(message.content) ? message.content : []
+    // Errors (no credits, not logged in...) come as a synthetic message that
+    // was never streamed. Show them as a notice rather than as Claude talking.
+    if (message.model === '<synthetic>') {
+      const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n').trim()
+      if (text) this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+      return
+    }
+    const wasStreamed = message.id && this.streamed.has(message.id)
+    for (const b of blocks) {
+      if (b?.type === 'tool_use') {
+        this.io.emit({ type: 'tool', toolId: b.id, name: b.name, input: b.input, status: 'running' })
+      } else if (!wasStreamed && b?.type === 'text' && b.text) {
+        this.io.emit({ type: 'text', text: b.text, newBlock: true })
+      }
+    }
+  }
+
+  private onUser(message: any) {
+    const blocks: any[] = Array.isArray(message?.content) ? message.content : []
+    for (const b of blocks) {
+      if (b?.type !== 'tool_result') continue
+      this.io.emit({
+        type: 'tool',
+        toolId: b.tool_use_id,
+        status: b.is_error ? 'error' : 'done',
+        output: contentToText(b.content),
+      })
+    }
+  }
+
+  private onControlRequest(msg: any) {
+    const req = msg.request ?? {}
+    if (req.subtype === 'can_use_tool') {
+      const input = (req.input ?? {}) as Record<string, unknown>
+      const suggestions = Array.isArray(req.permission_suggestions) ? req.permission_suggestions : undefined
+      this.pending.set(msg.request_id, { input, suggestions })
+      const options = [
+        { id: 'allow', label: 'Allow', kind: 'allow' as const },
+        ...(suggestions?.length ? [{ id: 'always', label: 'Always allow', kind: 'allow-always' as const }] : []),
+        { id: 'deny', label: 'Deny', kind: 'deny' as const },
+      ]
+      this.io.emit({
+        type: 'permission',
+        requestId: msg.request_id,
+        title: `Allow ${req.display_name || req.tool_name}?`,
+        detail: req.decision_reason ? `${describeInput(input) ?? ''}\n\n${stripAnsi(req.decision_reason)}`.trim() : describeInput(input),
+        options,
+      })
+      return
+    }
+    // Anything else we can't serve (hooks, MCP over stdio...): say so rather
+    // than leaving Claude waiting forever.
+    this.io.write({
+      type: 'control_response',
+      response: { subtype: 'error', request_id: msg.request_id, error: `tri-agent doesn't handle ${req.subtype}` },
+    })
+  }
+
+  private control(request: Record<string, unknown>, onReply?: (res: { ok: boolean; response?: any; error?: string }) => void) {
+    const id = `tri-${++this.reqSeq}`
+    if (onReply) this.calls.set(id, onReply)
+    this.io.write({ type: 'control_request', request_id: id, request })
+  }
+}
+
+function toModelOption(m: any): ModelOption {
+  const id = String(m.value)
+  return {
+    id,
+    label: String(m.displayName || id),
+    // Aliases like "opus" track the newest model; full ids pin a version.
+    group: id.startsWith('claude-') ? 'Specific versions' : 'Latest',
+    description: m.description ? String(m.description) : undefined,
+    efforts: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String) : undefined,
+  }
+}
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+}
+
+const LIMIT_LABELS: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: 'Weekly limit',
+  seven_day_opus: 'Weekly · Opus',
+  seven_day_sonnet: 'Weekly · Sonnet',
+  seven_day_oauth_apps: 'Weekly · apps',
+  overage: 'Extra usage',
+}
+
+function claudeUsage(r: any): UsageInfo {
+  const usage: UsageInfo = {
+    plan: r.subscription_type ?? null,
+    costUsd: typeof r.session?.total_cost_usd === 'number' ? r.session.total_cost_usd : undefined,
+  }
+  const rl = r.rate_limits
+  if (rl && typeof rl === 'object') {
+    const limits: UsageLimit[] = []
+    for (const [id, w] of Object.entries<any>(rl)) {
+      if (!w || typeof w !== 'object' || Array.isArray(w) || !('utilization' in w)) continue
+      limits.push({ id, label: LIMIT_LABELS[id] ?? id, percent: w.utilization, resetsAt: w.resets_at })
+    }
+    for (const w of Array.isArray(rl.model_scoped) ? rl.model_scoped : []) {
+      limits.push({ id: `model:${w.display_name}`, label: `Weekly · ${w.display_name}`, percent: w.utilization, resetsAt: w.resets_at })
+    }
+    if (rl.extra_usage?.is_enabled) {
+      limits.push({ id: 'extra_usage', label: 'Extra usage this month', percent: rl.extra_usage.utilization ?? null })
+    }
+    usage.limits = limits
+  }
+  return usage
+}

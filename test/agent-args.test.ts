@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildArgs, isAgentId, spawnTarget } from '../electron/agent-args'
+import { cmdShimArgs, isAgentId, quoteCmdArg, splitLines } from '../electron/agent-args'
 
 describe('isAgentId', () => {
   it('accepts known agents', () => {
@@ -15,36 +15,33 @@ describe('isAgentId', () => {
   })
 })
 
-describe('spawnTarget', () => {
-  it('runs .cmd/.bat shims through cmd.exe on Windows', () => {
-    expect(spawnTarget('C:\\npm\\pi.cmd', ['--model', 'x'], true, 'C:\\Windows\\cmd.exe')).toEqual({
-      file: 'C:\\Windows\\cmd.exe',
-      args: ['/d', '/c', 'C:\\npm\\pi.cmd', '--model', 'x'],
-    })
-    expect(spawnTarget('C:\\x\\a.BAT', [], true, 'cmd.exe').file).toBe('cmd.exe')
+describe('cmdShimArgs', () => {
+  it('wraps the whole command line so cmd strips only the outer quotes', () => {
+    expect(cmdShimArgs('C:\\npm\\pi.cmd', ['--mode', 'rpc'])).toEqual(['/d', '/s', '/c', '"C:\\npm\\pi.cmd --mode rpc"'])
   })
 
-  it('spawns .exe files directly', () => {
-    expect(spawnTarget('C:\\npm\\claude.exe', ['a'], true)).toEqual({ file: 'C:\\npm\\claude.exe', args: ['a'] })
+  it('quotes paths and values with spaces', () => {
+    expect(cmdShimArgs('C:\\Program Files\\nodejs\\opencode.cmd', ['--session', 'C:\\Users\\A B\\s.jsonl'])).toEqual([
+      '/d', '/s', '/c', '""C:\\Program Files\\nodejs\\opencode.cmd" --session "C:\\Users\\A B\\s.jsonl""',
+    ])
   })
 
-  it('spawns directly off Windows', () => {
-    expect(spawnTarget('/usr/bin/pi.cmd', [], false)).toEqual({ file: '/usr/bin/pi.cmd', args: [] })
+  it('refuses double quotes in arguments', () => {
+    expect(() => quoteCmdArg('a"b')).toThrow()
+  })
+
+  it('quotes cmd metacharacters', () => {
+    expect(quoteCmdArg('a&b')).toBe('"a&b"')
+    expect(quoteCmdArg('anthropic/claude-sonnet-4-5')).toBe('anthropic/claude-sonnet-4-5')
   })
 })
 
-describe('buildArgs', () => {
-  it('omits --model for "default" or empty', () => {
-    expect(buildArgs('default')).toEqual([])
-    expect(buildArgs('')).toEqual([])
+describe('splitLines', () => {
+  it('keeps a partial last line for the next chunk', () => {
+    expect(splitLines('{"a":1}\n{"b"')).toEqual({ lines: ['{"a":1}'], rest: '{"b"' })
   })
 
-  it('passes the model through', () => {
-    expect(buildArgs('sonnet')).toEqual(['--model', 'sonnet'])
-  })
-
-  it('appends extra args after the model', () => {
-    expect(buildArgs('opus', ['--verbose'])).toEqual(['--model', 'opus', '--verbose'])
-    expect(buildArgs('default', ['--verbose'])).toEqual(['--verbose'])
+  it('strips CR and splits only on LF', () => {
+    expect(splitLines('x\r\ny\u2028z\n')).toEqual({ lines: ['x', 'y\u2028z'], rest: '' })
   })
 })

@@ -32,9 +32,11 @@ const AGENTS = [
 
 interface LauncherProps {
   onLaunch: (config: AgentConfig) => Promise<string | null>
+  /** Shown as a link when there are past chats to go back to. */
+  onShowHistory?: () => void
 }
 
-export default function Launcher({ onLaunch }: LauncherProps) {
+export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const [agentId,  setAgentId]  = useState<AgentId>('claude')
   const [model,    setModel]    = useState(AGENTS[0].models[0])
   const [folder,   setFolder]   = useState('')
@@ -250,6 +252,9 @@ export default function Launcher({ onLaunch }: LauncherProps) {
           >
             {busy ? 'launching...' : selectedStatus === 'checking' ? 'checking...' : 'launch →'}
           </button>
+          {onShowHistory && (
+            <button className="history-link" onClick={onShowHistory}>past chats</button>
+          )}
         </div>
       )}
     </div>

@@ -9,27 +9,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
   expandWindow:   () => ipcRenderer.invoke('expand-window'),
   collapseWindow: () => ipcRenderer.invoke('collapse-window'),
 
-  // Agent
-  launchAgent: (config: {
-    agent: string; model: string; folder: string; args?: string[]; cols?: number; rows?: number
-  }) => ipcRenderer.invoke('launch-agent', config) as Promise<{ ok: boolean; error?: string }>,
+  // Chat
+  chatNew:       (cfg: { agent: string; model: string; folder: string }) => ipcRenderer.invoke('chat-new', cfg),
+  chatOpen:      (id: string)                       => ipcRenderer.invoke('chat-open', id),
+  chatSend:      (text: string)                     => ipcRenderer.invoke('chat-send', text),
+  chatInterrupt: ()                                 => ipcRenderer.invoke('chat-interrupt'),
+  chatAnswer:    (requestId: string, optionId: string) => ipcRenderer.invoke('chat-answer', requestId, optionId),
+  chatClose:     ()                                 => ipcRenderer.invoke('chat-close'),
+  chatLogin:     ()                                 => ipcRenderer.invoke('chat-login'),
+  chatState:     ()                                 => ipcRenderer.invoke('chat-state'),
+  chatSetModel:  (model: string)                    => ipcRenderer.invoke('chat-set-model', model),
+  chatSetEffort: (effort: string)                   => ipcRenderer.invoke('chat-set-effort', effort),
 
-  attachPty:  ()                            => ipcRenderer.invoke('attach-pty'),
-
-  sendInput:  (data: string)               => ipcRenderer.invoke('send-input', data),
-  resizePty:  (cols: number, rows: number) => ipcRenderer.invoke('resize-pty', cols, rows),
-  killAgent:  ()                            => ipcRenderer.invoke('kill-agent'),
-
-  onPtyData: (cb: (data: string) => void) => {
-    const h = (_: Electron.IpcRendererEvent, d: string) => cb(d)
-    ipcRenderer.on('pty-data', h)
-    return () => ipcRenderer.removeListener('pty-data', h)
+  onChatEvent: (cb: (payload: { conversationId: string; event: unknown }) => void) => {
+    const h = (_: Electron.IpcRendererEvent, p: { conversationId: string; event: unknown }) => cb(p)
+    ipcRenderer.on('chat-event', h)
+    return () => ipcRenderer.removeListener('chat-event', h)
   },
 
-  onPtyExit: (cb: (code: number) => void) => {
-    const h = (_: Electron.IpcRendererEvent, code: number) => cb(code)
-    ipcRenderer.on('pty-exit', h)
-    return () => ipcRenderer.removeListener('pty-exit', h)
+  // History
+  historyList:   () => ipcRenderer.invoke('history-list'),
+  historyDelete: (id: string) => ipcRenderer.invoke('history-delete', id),
+  historyRename: (id: string, title: string) => ipcRenderer.invoke('history-rename', id, title),
+  onHistoryChanged: (cb: () => void) => {
+    const h = () => cb()
+    ipcRenderer.on('history-changed', h)
+    return () => ipcRenderer.removeListener('history-changed', h)
   },
 
   // Installer
