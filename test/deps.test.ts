@@ -343,3 +343,15 @@ describe('uninstaller', () => {
     expect(nsh.indexOf('sandbox')).toBeLessThan(nsh.indexOf('RMDir /r'))
   })
 })
+
+describe('hasNpm', () => {
+  it('only counts a Node.js install that ships npm', async () => {
+    const { hasNpm } = await import('../electron/tools')
+    const dir = path.join(tmp, 'nodejs')
+    fs.mkdirSync(dir)
+    const node = path.join(dir, 'node.exe')
+    expect(hasNpm(node, true)).toBe(false)
+    fs.writeFileSync(path.join(dir, 'npm.cmd'), '')
+    expect(hasNpm(node, true)).toBe(true)
+  })
+})

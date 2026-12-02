@@ -67,6 +67,12 @@ export function npmCliFor(nodeExe: string, windows = isWindows): string {
     : path.join(d, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
 }
 
+/** Does this node install ship npm (npm-cli.js, or an npm shim in the same folder)? */
+export function hasNpm(nodeExe: string, windows = isWindows): boolean {
+  const d = path.dirname(nodeExe)
+  return isFile(npmCliFor(nodeExe, windows)) || isFile(path.join(d, windows ? 'npm.cmd' : 'npm'))
+}
+
 export interface NodeRelease {
   version: string
   files: string[]
@@ -119,6 +125,8 @@ const node: ToolDef = {
     const v = version && parseNodeVersion(version)
     if (!v) return { ok: false }
     if (v.major < MIN_NODE_MAJOR) return { ok: false, version, note: `Node ${version} at ${file} is too old (needs ${MIN_NODE_MAJOR}+)` }
+    // Agents are installed with npm, so a node without npm next to it doesn't count.
+    if (!hasNpm(file)) return { ok: false, version, note: `Node ${version} at ${file} has no npm` }
     return { ok: true, version }
   },
   commonDirs(env) {

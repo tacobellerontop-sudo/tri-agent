@@ -219,8 +219,13 @@ export function toolStatuses(): Promise<Record<ToolId, ToolStatus>> {
   if (toolsCache && Date.now() - toolsCache.at < 5000) return toolsCache.value
   const dir = depsDir()
   const prefs = readSettings(settingsFile()).tools ?? {}
+  // One tool failing to probe must never hide the others (or the launcher).
+  const safe = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback)
   const value = Promise.all(TOOL_IDS.map(async (id) => {
-    const [{ found, note }, app] = await Promise.all([findSystemTool(id, dir), findAppTool(id, dir)])
+    const [{ found, note }, app] = await Promise.all([
+      safe(findSystemTool(id, dir), { found: null as Found | null, note: undefined as string | undefined }),
+      safe(findAppTool(id, dir), null),
+    ])
     const st: ToolStatus = { ...status(found, app, prefs[id] ?? 'auto', note), name: TOOLS[id].name, installable: TOOLS[id].installable }
     return [id, st] as const
   })).then((entries) => Object.fromEntries(entries) as Record<ToolId, ToolStatus>)
@@ -232,7 +237,10 @@ export function toolStatuses(): Promise<Record<ToolId, ToolStatus>> {
 export async function agentStatus(agent: AgentId): Promise<DepStatus> {
   const dir = depsDir()
   const pref = readSettings(settingsFile()).agents?.[agent] ?? 'auto'
-  return status(await findSystemAgent(agent, dir), findAppAgent(agent, dir), pref)
+  const system = await findSystemAgent(agent, dir).catch(() => null)
+  let app: Found | null = null
+  try { app = findAppAgent(agent, dir) } catch {}
+  return status(system, app, pref)
 }
 
 export async function report(): Promise<DepsReport> {

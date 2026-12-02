@@ -1365,3 +1365,25 @@ html, body {
 }
 
 .tool-install { align-self: flex-start; }
+
+.launcher-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tools-btn {
+  padding: 5px 12px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--dim);
+  font-family: var(--font);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+
+.tools-btn:hover:not(:disabled), .tools-btn.on { border-color: var(--fg); color: var(--fg); }
+.tools-btn:disabled { opacity: 0.4; cursor: not-allowed; }

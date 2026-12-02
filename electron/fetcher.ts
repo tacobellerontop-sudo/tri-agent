@@ -107,11 +107,29 @@ export function moveInto(from: string, target: string) {
  * Run a program, streaming its output to the log. Rejects on a non-zero exit.
  * Aborting the signal kills it (the whole tree on Windows).
  */
-export function runLogged(
+export async function runLogged(
   ctx: InstallCtx,
   file: string,
   args: string[],
   opts: { env?: NodeJS.ProcessEnv; cwd?: string; shell?: boolean } = {},
+): Promise<void> {
+  // A just-downloaded installer can briefly be "busy" (ETXTBSY) on Linux when
+  // another process forked while its write handle was open. Retry a few times.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runOnce(ctx, file, args, opts)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ETXTBSY' || attempt >= 5) throw err
+      await new Promise((r) => setTimeout(r, 100 * (attempt + 1)))
+    }
+  }
+}
+
+function runOnce(
+  ctx: InstallCtx,
+  file: string,
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string; shell?: boolean },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (ctx.signal?.aborted) return reject(new Error('cancelled'))

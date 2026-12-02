@@ -5,8 +5,9 @@ on:
     branches: [main]
     tags:
       - 'v*'
+  # Every PR, including ones stacked on another PR's branch, gets a Windows
+  # installer artifact to try.
   pull_request:
-    branches: [main]
 
 jobs:
   check:

@@ -55,14 +55,21 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const logRef = useRef<HTMLDivElement>(null)
   const unsubRef = useRef<(() => void) | null>(null)
 
+  const [depsError, setDepsError] = useState<string | null>(null)
   const refreshDeps = useCallback(async () => {
-    const r = await window.electronAPI.depsReport()
-    setDeps(r)
-    return r
+    try {
+      const r = await window.electronAPI.depsReport()
+      setDeps(r)
+      setDepsError(null)
+      return r
+    } catch (err) {
+      setDepsError(err instanceof Error ? err.message : String(err))
+      throw err
+    }
   }, [])
 
   // Look for installed agents on mount
-  useEffect(() => { void refreshDeps() }, [refreshDeps])
+  useEffect(() => { refreshDeps().catch(() => {}) }, [refreshDeps])
 
   const statusOf = (id: AgentId): InstallStatus => {
     if (installing === id) return 'installing'
@@ -180,9 +187,26 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   return (
     <div className="launcher">
       <div className="launcher-header">
-        <h1 className="launcher-title">tri-agent</h1>
+        <div className="launcher-header-row">
+          <h1 className="launcher-title">tri-agent</h1>
+          <button
+            className={`tools-btn ${showTools ? 'on' : ''}`}
+            onClick={() => { setShowTools((v) => !v); setShowLog(false) }}
+            disabled={anyInstalling}
+            title="Node.js/npm, Git, Python, Rust"
+          >
+            tools
+          </button>
+        </div>
         <p className="launcher-subtitle">pick an agent and start building</p>
       </div>
+
+      {depsError && !showLog && (
+        <div className="install-banner launch-error" role="alert">
+          <span className="install-banner-text">couldn't check what's installed: {depsError}</span>
+          <button className="install-banner-btn cancel" onClick={() => refreshDeps().catch(() => {})}>retry</button>
+        </div>
+      )}
 
       {/* Agent grid */}
       {!showTools && <div className="launcher-section">
@@ -229,7 +253,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
             <span className="install-banner-text">
               {selectedStatus === 'error'
                 ? 'install failed'
-                : `install ${agentId} into tri-agent's own folder (removed when you uninstall tri-agent)`}
+                : `install ${agentId} into tri-agent's own folder${
+                    deps && !deps.tools.node.active ? ', with Node.js + npm' : ''
+                  } (removed when you uninstall tri-agent)`}
             </span>
             <button
               className="install-banner-btn"
@@ -252,7 +278,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
               await window.electronAPI.cancelInstall()
               setInstalling(null)
               setShowLog(false)
-              void refreshDeps()
+              refreshDeps().catch(() => {})
             }}
           >
             cancel
@@ -312,6 +338,8 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
 
       {/* Developer tools the agents get (Node.js, Git, Python, Rust) */}
       {!hideMain && deps && <ToolsLine deps={deps} onOpen={() => setShowTools(true)} />}
+
+      {showTools && !showLog && !deps && <div className="tools-intro">checking what's installed...</div>}
 
       {showTools && !showLog && deps && (
         <ToolsPanel
