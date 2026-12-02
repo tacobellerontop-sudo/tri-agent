@@ -1,6 +1,6 @@
 // One open conversation: its transcript, the agent process behind it, and
 // saving to history as it changes.
-import { applyEvent, settleTranscript, titleFrom, type ChatEvent, type Conversation } from '../shared/chat'
+import { applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type UsageInfo } from '../shared/chat'
 import { AgentRunner } from './agents/runner'
 import type { HistoryStore } from './history'
 
@@ -11,6 +11,9 @@ export class ChatSession {
   /** Set after the sign-in window opens: the next message restarts the agent so it picks up new credentials. */
   private restartOnNextPrompt = false
   private closed = false
+  /** Latest model list from the agent, for a view that opens after it arrived. */
+  private models: ModelOption[] = []
+  private usage: UsageInfo = {}
 
   constructor(
     public conv: Conversation,
@@ -32,6 +35,7 @@ export class ChatSession {
       {
         agent: this.conv.meta.agent,
         model: this.conv.meta.model,
+        effort: this.conv.meta.effort,
         folder: this.conv.meta.folder,
         userData: this.userData,
         resume: this.conv.meta.nativeSessionId,
@@ -67,6 +71,35 @@ export class ChatSession {
     this.runner?.answer(requestId, optionId)
   }
 
+  setModel(model: string) {
+    this.runner?.setModel(model)
+  }
+
+  setEffort(effort: string) {
+    this.runner?.setEffort(effort)
+  }
+
+  rename(title: string) {
+    const t = title.replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (!t) return
+    this.conv.meta.title = t
+    this.conv.meta.customTitle = true
+    this.onEvent({ type: 'title', title: t })
+    this.flush()
+  }
+
+  /** What a freshly mounted view needs that only arrived as events. */
+  state() {
+    return {
+      busy: this.busy,
+      models: this.models,
+      model: this.conv.meta.model,
+      effort: this.conv.meta.effort,
+      title: this.conv.meta.title,
+      usage: this.usage,
+    }
+  }
+
   markSignedIn() {
     this.restartOnNextPrompt = true
   }
@@ -94,6 +127,19 @@ export class ChatSession {
         meta.nativeSessionId = ev.sessionId
         this.scheduleSave()
       }
+    } else if (ev.type === 'models') {
+      this.models = ev.models
+      // The agent may report a concrete model where we only knew "default".
+      if (ev.current && meta.model === 'default' && !ev.models.some((m) => m.id === 'default')) meta.model = ev.current
+      if (ev.effort && !meta.effort) meta.effort = ev.effort
+    } else if (ev.type === 'model') {
+      if (ev.model && ev.model !== meta.model) meta.model = ev.model
+      if (ev.effort && ev.effort !== meta.effort) meta.effort = ev.effort
+      this.scheduleSave()
+    } else if (ev.type === 'usage') {
+      this.usage = mergeUsage(this.usage, ev.usage)
+    } else if (ev.type === 'title') {
+      // already applied by rename()
     } else if (ev.type === 'busy') {
       this.busy = ev.busy
       if (!ev.busy) this.flush()
@@ -101,7 +147,10 @@ export class ChatSession {
       const before = this.conv.items
       this.conv.items = applyEvent(before, ev)
       if (ev.type === 'user') {
-        if (!before.some((i) => i.kind === 'user')) meta.title = titleFrom(ev.text)
+        if (!meta.customTitle && !before.some((i) => i.kind === 'user')) {
+          meta.title = titleFrom(ev.text)
+          this.send({ type: 'title', title: meta.title })
+        }
         meta.updatedAt = Date.now()
       }
       this.scheduleSave()

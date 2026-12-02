@@ -92,3 +92,33 @@ describe('AcpAdapter (opencode)', () => {
     expect(h.writes[0]).toMatchObject({ id: 3, error: { code: -32601 } })
   })
 })
+
+describe('AcpAdapter models and usage', () => {
+  it('reads models from session config options and switches live', async () => {
+    const h = harness(make)
+    h.adapter.start()
+    reply(h, {}); await tick()
+    reply(h, { sessionId: 's', configOptions: [
+      { id: 'model', category: 'model', type: 'select', currentValue: 'opencode/big-pickle', options: [
+        { value: 'opencode/big-pickle', name: 'OpenCode Zen/Big Pickle' },
+        { value: 'anthropic/claude-sonnet-5', name: 'Anthropic/Claude Sonnet 5' },
+      ] },
+      { id: 'mode', category: 'mode', type: 'select', currentValue: 'build', options: [] },
+    ] })
+    await tick()
+    const models = h.events.find((e) => e.type === 'models') as any
+    expect(models.current).toBe('opencode/big-pickle')
+    expect(models.models[1]).toEqual({ id: 'anthropic/claude-sonnet-5', label: 'Claude Sonnet 5', group: 'Anthropic', description: undefined, efforts: undefined })
+
+    h.adapter.setModel('anthropic/claude-sonnet-5')
+    expect(h.writes.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { configId: 'model', value: 'anthropic/claude-sonnet-5' } })
+    reply(h, {}); await tick()
+    expect(h.events).toContainEqual({ type: 'model', model: 'anthropic/claude-sonnet-5' })
+  })
+
+  it('reports context and cost from usage_update', () => {
+    const h = harness(make)
+    h.feed({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'usage_update', used: 1200, size: 200000, cost: { amount: 0.01, currency: 'USD' } } } })
+    expect(h.events[0]).toEqual({ type: 'usage', usage: { context: { used: 1200, max: 200000 }, costUsd: 0.01 } })
+  })
+})

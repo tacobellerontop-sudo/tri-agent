@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chatAnswer:    (requestId: string, optionId: string) => ipcRenderer.invoke('chat-answer', requestId, optionId),
   chatClose:     ()                                 => ipcRenderer.invoke('chat-close'),
   chatLogin:     ()                                 => ipcRenderer.invoke('chat-login'),
+  chatState:     ()                                 => ipcRenderer.invoke('chat-state'),
+  chatSetModel:  (model: string)                    => ipcRenderer.invoke('chat-set-model', model),
+  chatSetEffort: (effort: string)                   => ipcRenderer.invoke('chat-set-effort', effort),
 
   onChatEvent: (cb: (payload: { conversationId: string; event: unknown }) => void) => {
     const h = (_: Electron.IpcRendererEvent, p: { conversationId: string; event: unknown }) => cb(p)
@@ -27,6 +30,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // History
   historyList:   () => ipcRenderer.invoke('history-list'),
   historyDelete: (id: string) => ipcRenderer.invoke('history-delete', id),
+  historyRename: (id: string, title: string) => ipcRenderer.invoke('history-rename', id, title),
   onHistoryChanged: (cb: () => void) => {
     const h = () => cb()
     ipcRenderer.on('history-changed', h)

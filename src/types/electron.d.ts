@@ -1,4 +1,4 @@
-import type { ChatEvent, Conversation, ConversationMeta } from '../../shared/chat'
+import type { ChatEvent, Conversation, ConversationMeta, ModelOption, UsageInfo } from '../../shared/chat'
 import type { DepsReport, SourcePref } from '../../shared/deps'
 
 declare global {
@@ -14,6 +14,15 @@ interface GitIdentity {
   login: string
   name?: string
   email?: string
+}
+
+interface ChatState {
+  busy: boolean
+  models: ModelOption[]
+  model: string
+  effort?: string
+  title: string
+  usage: UsageInfo
 }
 
 interface InstallResult {
@@ -44,11 +53,15 @@ interface ElectronAPI {
   chatAnswer:    (requestId: string, optionId: string) => Promise<void>
   chatClose:     () => Promise<void>
   chatLogin:     () => Promise<{ ok: boolean; error?: string }>
+  chatState:     () => Promise<ChatState | null>
+  chatSetModel:  (model: string) => Promise<void>
+  chatSetEffort: (effort: string) => Promise<void>
   onChatEvent:   (cb: (payload: { conversationId: string; event: ChatEvent }) => void) => () => void
 
   // History
   historyList:      () => Promise<ConversationMeta[]>
   historyDelete:    (id: string) => Promise<void>
+  historyRename:    (id: string, title: string) => Promise<void>
   onHistoryChanged: (cb: () => void) => () => void
 
   // Installer

@@ -74,3 +74,17 @@ describe('looksLikeAuthError', () => {
 
   it.each(['Credit balance is too low', 'Overloaded'])('ignores %s', (t) => expect(looksLikeAuthError(t)).toBe(false))
 })
+
+import { mergeUsage } from '../shared/chat'
+
+describe('mergeUsage', () => {
+  it('keeps fields not sent and merges limits by id', () => {
+    const a = mergeUsage({}, { plan: 'max', limits: [{ id: 'five_hour', label: '5h', percent: 10 }] })
+    const b = mergeUsage(a, { context: { used: 1, max: 2 }, limits: [{ id: 'five_hour', label: '5h', percent: 40 }, { id: 'seven_day', label: '7d', percent: 5 }] })
+    expect(b).toEqual({ plan: 'max', context: { used: 1, max: 2 }, limits: [
+      { id: 'five_hour', label: '5h', percent: 40 },
+      { id: 'seven_day', label: '7d', percent: 5 },
+    ] })
+    expect(mergeUsage({ warning: 'x' }, { warning: null }).warning).toBeNull()
+  })
+})

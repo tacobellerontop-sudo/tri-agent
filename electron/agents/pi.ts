@@ -1,7 +1,7 @@
 // pi in RPC mode (`pi --mode rpc`): commands in, events out, as JSON lines.
 // pi has no tool-permission system, but extensions can ask the user to pick or
 // confirm something; those become permission cards.
-import { looksLikeAuthError } from '../../shared/chat'
+import { looksLikeAuthError, type ModelOption } from '../../shared/chat'
 import { contentToText, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
 export class PiAdapter implements AgentAdapter {
@@ -9,12 +9,16 @@ export class PiAdapter implements AgentAdapter {
   private newText = false
   private newThinking = false
   private dialogs = new Map<string, 'select' | 'confirm'>()
+  private models: ModelOption[] = []
+  private current?: string
+  private thinking?: string
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
   args(): string[] {
     const a = ['--mode', 'rpc']
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
+    if (this.opts.effort) a.push('--thinking', this.opts.effort)
     if (this.opts.resume) a.push('--session', this.opts.resume)
     return a
   }
@@ -22,6 +26,18 @@ export class PiAdapter implements AgentAdapter {
   start() {
     // Learn the session file early so even an unanswered first prompt can be resumed.
     this.command({ type: 'get_state' })
+    this.command({ type: 'get_available_models' })
+  }
+
+  setModel(model: string) {
+    const slash = model.indexOf('/')
+    if (slash < 0) return
+    this.command({ type: 'set_model', provider: model.slice(0, slash), modelId: model.slice(slash + 1) })
+  }
+
+  setEffort(effort: string) {
+    this.command({ type: 'set_thinking_level', level: effort })
+    this.thinking = effort
   }
 
   prompt(text: string) {
@@ -60,6 +76,30 @@ export class PiAdapter implements AgentAdapter {
         } else if (msg.command === 'get_state') {
           const id = msg.data?.sessionFile || msg.data?.sessionId
           if (id) this.io.emit({ type: 'session', sessionId: String(id) })
+          const m = msg.data?.model
+          const cur = m?.provider && m?.id ? `${m.provider}/${m.id}` : undefined
+          if (cur !== this.current || msg.data?.thinkingLevel !== this.thinking) {
+            this.current = cur
+            this.thinking = msg.data?.thinkingLevel
+            this.io.emit({ type: 'model', model: cur, effort: this.thinking })
+          }
+        } else if (msg.command === 'get_available_models' && Array.isArray(msg.data?.models)) {
+          this.models = msg.data.models.map(piModel)
+          this.io.emit({ type: 'models', models: this.models, current: this.current, effort: this.thinking })
+        } else if (msg.command === 'set_model' && msg.data?.provider) {
+          this.current = `${msg.data.provider}/${msg.data.id}`
+          this.io.emit({ type: 'model', model: this.current })
+        } else if (msg.command === 'get_session_stats' && msg.data) {
+          const cu = msg.data.contextUsage
+          this.io.emit({
+            type: 'usage',
+            usage: {
+              ...(cu && typeof cu.tokens === 'number' && cu.contextWindow ? { context: { used: cu.tokens, max: cu.contextWindow } } : {}),
+              ...(typeof msg.data.cost === 'number' ? { costUsd: msg.data.cost } : {}),
+            },
+          })
+        } else if (msg.command === 'set_thinking_level') {
+          this.io.emit({ type: 'model', effort: this.thinking })
         }
         return
       case 'agent_start':
@@ -68,6 +108,7 @@ export class PiAdapter implements AgentAdapter {
       case 'agent_end':
         this.io.emit({ type: 'busy', busy: false })
         this.command({ type: 'get_state' })
+        this.command({ type: 'get_session_stats' })
         return
       case 'message_update':
         return this.onDelta(msg.assistantMessageEvent)
@@ -157,5 +198,17 @@ export class PiAdapter implements AgentAdapter {
 
   private command(cmd: Record<string, unknown>) {
     this.io.write({ id: `tri-${++this.seq}`, ...cmd })
+  }
+}
+
+const PI_THINKING = ['off', 'minimal', 'low', 'medium', 'high']
+
+function piModel(m: any): ModelOption {
+  return {
+    id: `${m.provider}/${m.id}`,
+    label: String(m.name || m.id),
+    group: String(m.provider),
+    contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+    efforts: m.reasoning ? PI_THINKING : undefined,
   }
 }

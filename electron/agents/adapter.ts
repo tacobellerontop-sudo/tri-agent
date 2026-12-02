@@ -12,6 +12,8 @@ export interface AdapterIO {
 
 export interface AdapterOptions {
   model: string
+  /** Effort / thinking level, if one was picked. */
+  effort?: string
   cwd: string
   /** The agent's own session id (pi: session file) to resume, if any. */
   resume?: string
@@ -28,6 +30,10 @@ export interface AgentAdapter {
   interrupt(): void
   /** The user picked an option on a permission card. */
   answer(requestId: string, optionId: string): void
+  /** Switch model for the following turns (live, no restart). */
+  setModel(model: string): void
+  /** Switch effort / thinking level (live, no restart). */
+  setEffort(effort: string): void
 }
 
 export type AdapterFactory = (opts: AdapterOptions, io: AdapterIO) => AgentAdapter

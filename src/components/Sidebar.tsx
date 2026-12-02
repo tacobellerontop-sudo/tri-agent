@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConversationMeta } from '../../shared/chat'
 
 const AGENT_ICON: Record<string, string> = { claude: '◈', opencode: '◉', pi: '◎' }
@@ -31,6 +31,9 @@ function timeLabel(ts: number): string {
 export default function Sidebar({ activeId, onSelect, onNew }: SidebarProps) {
   const [chats, setChats] = useState<ConversationMeta[]>([])
   const [filter, setFilter] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const cancelled = useRef(false)
 
   useEffect(() => {
     const load = () => window.electronAPI.historyList().then(setChats)
@@ -54,6 +57,21 @@ export default function Sidebar({ activeId, onSelect, onNew }: SidebarProps) {
   const remove = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()
     void window.electronAPI.historyDelete(id)
+  }
+
+  const startRename = (e: React.SyntheticEvent, c: ConversationMeta) => {
+    e.stopPropagation()
+    cancelled.current = false
+    setEditing(c.id)
+    setDraft(c.title)
+  }
+
+  const saveRename = (c: ConversationMeta) => {
+    const t = draft.trim()
+    setEditing(null)
+    if (cancelled.current || !t || t === c.title) return
+    setChats((list) => list.map((x) => (x.id === c.id ? { ...x, title: t } : x)))
+    void window.electronAPI.historyRename(c.id, t)
   }
 
   return (
@@ -82,16 +100,40 @@ export default function Sidebar({ activeId, onSelect, onNew }: SidebarProps) {
                   role="button"
                   tabIndex={0}
                   className={`sidebar-item ${c.id === activeId ? 'active' : ''}`}
-                  onClick={() => onSelect(c.id)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') onSelect(c.id) }}
-                  title={`${c.title}\n${c.agent} · ${c.folder}`}
+                  onClick={() => editing !== c.id && onSelect(c.id)}
+                  onDoubleClick={(e) => startRename(e, c)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && editing !== c.id) onSelect(c.id); if (e.key === 'F2') startRename(e, c) }}
+                  title={`${c.title}\n${c.agent} · ${c.folder}\nDouble-click to rename`}
                 >
                   <span className="sidebar-item-icon">{AGENT_ICON[c.agent]}</span>
                   <span className="sidebar-item-text">
-                    <span className="sidebar-item-title">{c.title}</span>
+                    {editing === c.id ? (
+                      <input
+                        className="sidebar-rename"
+                        value={draft}
+                        autoFocus
+                        maxLength={120}
+                        onFocus={(e) => e.target.select()}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onBlur={() => saveRename(c)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') saveRename(c)
+                          else if (e.key === 'Escape') { cancelled.current = true; setEditing(null) }
+                        }}
+                      />
+                    ) : (
+                      <span className="sidebar-item-title">{c.title}</span>
+                    )}
                     <span className="sidebar-item-sub">{folder} · {timeLabel(c.updatedAt)}</span>
                   </span>
-                  <button className="sidebar-item-del" onClick={(e) => remove(e, c.id)} title="Delete chat">×</button>
+                  {editing !== c.id && (
+                    <span className="sidebar-item-actions">
+                      <button onClick={(e) => startRename(e, c)} title="Rename chat">✎</button>
+                      <button className="del" onClick={(e) => remove(e, c.id)} title="Delete chat">×</button>
+                    </span>
+                  )}
                 </div>
               )
             })}

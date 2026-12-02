@@ -148,6 +148,9 @@ function setupIpc() {
   ipcMain.handle('chat-interrupt',  () => session?.interrupt())
   ipcMain.handle('chat-answer',     (_e, requestId: string, optionId: string) => session?.answer(String(requestId), String(optionId)))
   ipcMain.handle('chat-close',      () => { session?.close(); session = null })
+  ipcMain.handle('chat-state',      () => session?.state() ?? null)
+  ipcMain.handle('chat-set-model',  (_e, model: string) => session?.setModel(String(model)))
+  ipcMain.handle('chat-set-effort', (_e, effort: string) => session?.setEffort(String(effort)))
 
   ipcMain.handle('chat-login', async () => {
     if (!session) return { ok: false, error: 'no chat open' }
@@ -163,6 +166,15 @@ function setupIpc() {
   })
 
   ipcMain.handle('history-list',   () => history.list())
+  ipcMain.handle('history-rename', (_e, id: string, title: string) => {
+    if (session?.id === id) return session.rename(String(title))
+    const conv = history.load(String(id))
+    const t = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (!conv || !t) return
+    conv.meta.title = t
+    conv.meta.customTitle = true
+    history.save(conv)
+  })
   ipcMain.handle('history-delete', (_e, id: string) => {
     if (session?.id === id) { session.close(); session = null }
     history.delete(String(id))
