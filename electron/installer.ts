@@ -7,32 +7,74 @@ const execFileAsync = promisify(execFile)
 const isWindows = process.platform === 'win32'
 const npm = isWindows ? 'npm.cmd' : 'npm'
 
+// `pkg` is what we `npm install -g`; `cmd` is the binary that package puts on PATH.
+// The two must agree, otherwise install "succeeds" but detection never sees it.
 export const AGENT_PACKAGES = {
-  claude:   { pkg: '@anthropic-ai/claude-code', cmd: 'claude'   },
-  opencode: { pkg: 'opencode',                   cmd: 'opencode' },
-  pi:       { pkg: 'oh-my-pi',                   cmd: 'pi'       },
+  claude:   { pkg: '@anthropic-ai/claude-code',     cmd: 'claude'   },
+  opencode: { pkg: 'opencode-ai',                   cmd: 'opencode' },
+  pi:       { pkg: '@mariozechner/pi-coding-agent', cmd: 'pi'       },
 } as const
 
 export type AgentId = keyof typeof AGENT_PACKAGES
 
 // ── Detection ────────────────────────────────────────
 
-export async function checkInstalled(agentId: AgentId): Promise<boolean> {
-  const { cmd } = AGENT_PACKAGES[agentId]
-  const which = isWindows ? 'where' : 'which'
-  try {
-    await execFileAsync(which, [cmd])
-    return true
-  } catch {
-    // Also check cmd variant on Windows
-    if (isWindows) {
-      try {
-        await execFileAsync('where', [`${cmd}.cmd`])
-        return true
-      } catch {}
-    }
-    return false
+/**
+ * From `where` output, pick the file Windows can actually launch.
+ * npm writes three shims per bin (`claude` for sh, `claude.cmd`, `claude.ps1`);
+ * only .exe/.cmd/.bat are runnable from a pty, and .exe is preferred.
+ */
+export function pickWindowsExecutable(candidates: string[]): string | null {
+  const clean = candidates.map((c) => c.trim()).filter(Boolean)
+  for (const ext of ['.exe', '.cmd', '.bat']) {
+    const hit = clean.find((c) => c.toLowerCase().endsWith(ext))
+    if (hit) return hit
   }
+  return null
+}
+
+/** Directory where `npm install -g` puts executables for a given npm prefix. */
+export function npmGlobalBinDir(prefix: string, windows = isWindows): string {
+  return windows ? prefix : path.join(prefix, 'bin')
+}
+
+let npmPrefixCache: Promise<string | null> | null = null
+
+function npmGlobalPrefix(): Promise<string | null> {
+  npmPrefixCache ??= execFileAsync(npm, ['prefix', '--global'], { shell: isWindows, timeout: 15000 })
+    .then(({ stdout }) => stdout.trim() || null)
+    .catch(() => null)
+  return npmPrefixCache
+}
+
+/**
+ * Absolute path of an agent's executable, or null if it isn't installed.
+ * Looks on PATH first, then in npm's global bin directory, which covers an
+ * install done from inside the app when that directory isn't on this
+ * process's PATH (e.g. PATH changed after the app started).
+ */
+export async function resolveCommand(agentId: AgentId): Promise<string | null> {
+  const { cmd } = AGENT_PACKAGES[agentId]
+  try {
+    const { stdout } = await execFileAsync(isWindows ? 'where' : 'which', [cmd])
+    const lines = stdout.split(/\r?\n/)
+    const found = isWindows ? pickWindowsExecutable(lines) : lines[0]?.trim()
+    if (found) return found
+  } catch {}
+
+  const prefix = await npmGlobalPrefix()
+  if (!prefix) return null
+  const dir = npmGlobalBinDir(prefix)
+  const names = isWindows ? [`${cmd}.exe`, `${cmd}.cmd`] : [cmd]
+  for (const name of names) {
+    const full = path.join(dir, name)
+    if (fs.existsSync(full)) return full
+  }
+  return null
+}
+
+export async function checkInstalled(agentId: AgentId): Promise<boolean> {
+  return (await resolveCommand(agentId)) !== null
 }
 
 export async function checkAllInstalled(): Promise<Record<AgentId, boolean>> {
@@ -55,9 +97,12 @@ export function installAgent(
 ): () => void {
   const { pkg } = AGENT_PACKAGES[agentId]
 
+  // Since Node 20.12.2 / 18.20.2 (CVE-2024-27980), spawning a .cmd/.bat file on
+  // Windows without a shell throws EINVAL, so npm.cmd needs shell: true there.
+  // The arguments are fixed constants from AGENT_PACKAGES, so this is safe.
   activeInstall = spawn(npm, ['install', '--global', pkg], {
     stdio: 'pipe',
-    shell: false,
+    shell: isWindows,
   })
 
   activeInstall.stdout?.on('data', (d: Buffer) => onData(d.toString()))
@@ -86,8 +131,13 @@ export function cancelInstall() {
 
 // ── Sandbox ──────────────────────────────────────────
 
-export function buildSandboxEnv(agentId: AgentId, userData: string): NodeJS.ProcessEnv {
-  const realHome = process.env.USERPROFILE || process.env.HOME || ''
+export function buildSandboxEnv(
+  agentId: AgentId,
+  userData: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (!(agentId in AGENT_PACKAGES)) throw new Error(`unknown agent: ${agentId}`)
+  const realHome = baseEnv.USERPROFILE || baseEnv.HOME || ''
   const sandboxDir = path.join(userData, 'sandbox', agentId)
 
   fs.mkdirSync(sandboxDir, { recursive: true })
@@ -104,14 +154,15 @@ export function buildSandboxEnv(agentId: AgentId, userData: string): NodeJS.Proc
   const sandboxSsh = path.join(sandboxDir, '.ssh')
   if (realHome && fs.existsSync(realSsh) && !fs.existsSync(sandboxSsh)) {
     try {
-      fs.symlinkSync(realSsh, sandboxSsh, 'junction') // junction = no admin needed on Windows
+      // junction = no admin needed on Windows; the type argument is ignored elsewhere
+      fs.symlinkSync(realSsh, sandboxSsh, isWindows ? 'junction' : 'dir')
     } catch {
       // If symlink fails (permissions), leave it — git will fall back to SSH agent
     }
   }
 
   return {
-    ...process.env,
+    ...baseEnv,
     // Redirect home — agents write .claude/.opencode/.pi etc here instead of real home
     HOME:        sandboxDir,
     USERPROFILE: sandboxDir,

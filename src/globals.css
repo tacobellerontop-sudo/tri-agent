@@ -620,3 +620,11 @@ html, body {
   word-break: break-all;
   user-select: text;
 }
+
+.install-banner.launch-error {
+  border-color: #552222;
+}
+
+.install-banner.launch-error .install-banner-text {
+  color: #cc5555;
+}

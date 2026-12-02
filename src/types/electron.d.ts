@@ -24,7 +24,10 @@ interface ElectronAPI {
     model: string
     folder: string
     args?: string[]
-  }) => Promise<void>
+    cols?: number
+    rows?: number
+  }) => Promise<{ ok: boolean; error?: string }>
+  attachPty:  ()                            => Promise<void>
   sendInput:  (data: string)               => Promise<void>
   resizePty:  (cols: number, rows: number) => Promise<void>
   killAgent:  ()                            => Promise<void>

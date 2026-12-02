@@ -1,6 +1,8 @@
 appId: com.triagent.app
 productName: tri-agent
-copyright: Copyright © 2024
+copyright: Copyright © 2026
+
+# Custom icon: add build/icon.ico and set `icon: build/icon.ico` under win. Until then electron-builder uses its default icon.
 
 directories:
   output: release
@@ -10,14 +12,15 @@ files:
   - dist/**
   - dist-electron/**
   - package.json
-  - "!node_modules/**"
+# node_modules is NOT excluded: electron-builder copies production dependencies
+# (devDependencies are pruned). node-pty is a runtime native module, so
+# excluding node_modules made the packaged app crash on launch.
 
 asar: true
 asarUnpack:
   - "node_modules/node-pty/**/*"
 
 win:
-  icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
@@ -31,15 +34,3 @@ nsis:
   deleteAppDataOnUninstall: false
   shortcutName: tri-agent
 
-mac:
-  icon: build/icon.icns
-  hardenedRuntime: false
-  target:
-    - target: dmg
-      arch: [x64, arm64]
-
-linux:
-  icon: build/icon.png
-  target:
-    - target: AppImage
-      arch: [x64]
