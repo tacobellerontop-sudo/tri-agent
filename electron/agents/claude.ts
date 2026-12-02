@@ -1,7 +1,16 @@
 // Claude Code in print mode with stream-json on both stdin and stdout: the same
 // protocol the Claude Agent SDK uses. Permission prompts arrive as
 // `can_use_tool` control requests because of --permission-prompt-tool stdio.
-import { looksLikeAuthError, type ModelOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
+import { looksLikeAuthError, type ModelOption, type PermissionModeOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
+
+export const CLAUDE_MODES: PermissionModeOption[] = [
+  { id: 'default', label: 'Ask', description: 'Asks before edits, commands and other risky actions.' },
+  { id: 'acceptEdits', label: 'Accept edits', description: 'Edits files without asking; still asks before commands.' },
+  { id: 'auto', label: 'Auto', description: 'A safety classifier approves routine actions and asks about the rest.' },
+  { id: 'plan', label: 'Plan', description: 'Reads and plans only. Nothing is changed until you approve the plan.' },
+  { id: 'dontAsk', label: "Don't ask", description: 'Never asks. Anything not already allowed is refused.' },
+  { id: 'bypassPermissions', label: 'Bypass', description: 'Runs everything without asking. Only for throwaway folders.', danger: true },
+]
 import { contentToText, describeInput, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
 interface PendingPermission {
@@ -17,6 +26,7 @@ export class ClaudeAdapter implements AgentAdapter {
   private newThinking = false
   private pending = new Map<string, PendingPermission>()
   /** Our own control requests waiting for a reply, by request id. */
+  private mode = 'default'
   private calls = new Map<string, (res: { ok: boolean; response?: any; error?: string }) => void>()
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
@@ -29,7 +39,10 @@ export class ClaudeAdapter implements AgentAdapter {
       '--verbose',
       '--include-partial-messages',
       '--permission-prompt-tool', 'stdio',
+      // Only makes Bypass available to switch to; the mode decides.
+      '--allow-dangerously-skip-permissions',
     ]
+    if (this.opts.mode && this.opts.mode !== 'default') a.push('--permission-mode', this.opts.mode)
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
     if (this.opts.effort) a.push('--effort', this.opts.effort)
     if (this.opts.resume) a.push('--resume', this.opts.resume)
@@ -38,7 +51,10 @@ export class ClaudeAdapter implements AgentAdapter {
 
   start() {
     this.control({ subtype: 'initialize' }, (res) => {
-      if (!res.ok || !Array.isArray(res.response?.models)) return
+      if (!res.ok) return
+      this.mode = String(res.response?.current_permission_mode || this.opts.mode || 'default')
+      this.io.emit({ type: 'modes', modes: CLAUDE_MODES, current: this.mode })
+      if (!Array.isArray(res.response?.models)) return
       this.io.emit({
         type: 'models',
         models: res.response.models.map(toModelOption),
@@ -69,6 +85,19 @@ export class ClaudeAdapter implements AgentAdapter {
     })
   }
 
+  setMode(mode: string) {
+    this.control({ subtype: 'set_permission_mode', mode }, (res) => {
+      if (res.ok) this.noteMode(mode)
+      else this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch to ${mode} mode: ${res.error}` })
+    })
+  }
+
+  private noteMode(mode: string) {
+    if (mode === this.mode) return
+    this.mode = mode
+    this.io.emit({ type: 'mode', mode })
+  }
+
   setEffort(effort: string) {
     this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } }, (res) => {
       if (res.ok) this.io.emit({ type: 'model', effort })
@@ -96,7 +125,13 @@ export class ClaudeAdapter implements AgentAdapter {
     this.pending.delete(requestId)
     let response: Record<string, unknown>
     let label: string
-    if (optionId === 'allow' || optionId === 'always') {
+    if (optionId.startsWith('plan:')) {
+      // Approving a plan: leave plan mode for the mode picked on the card.
+      const mode = optionId.slice(5)
+      response = { behavior: 'allow', updatedInput: p.input, updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] }
+      label = `Plan approved · ${CLAUDE_MODES.find((m) => m.id === mode)?.label ?? mode}`
+      this.noteMode(mode)
+    } else if (optionId === 'allow' || optionId === 'always') {
       response = { behavior: 'allow', updatedInput: p.input }
       if (optionId === 'always' && p.suggestions?.length) response.updatedPermissions = p.suggestions
       label = optionId === 'always' ? 'Always allowed' : 'Allowed'
@@ -112,6 +147,8 @@ export class ClaudeAdapter implements AgentAdapter {
     switch (msg?.type) {
       case 'system':
         if (msg.subtype === 'init' && msg.session_id) this.io.emit({ type: 'session', sessionId: msg.session_id })
+        // Claude can change mode itself (e.g. leaving plan mode).
+        if (typeof msg.permissionMode === 'string') this.noteMode(msg.permissionMode)
         return
       case 'stream_event':
         if (msg.parent_tool_use_id) return // a subagent's inner stream
@@ -233,6 +270,21 @@ export class ClaudeAdapter implements AgentAdapter {
       const input = (req.input ?? {}) as Record<string, unknown>
       const suggestions = Array.isArray(req.permission_suggestions) ? req.permission_suggestions : undefined
       this.pending.set(msg.request_id, { input, suggestions })
+      if (req.tool_name === 'ExitPlanMode') {
+        this.io.emit({
+          type: 'permission',
+          requestId: msg.request_id,
+          title: 'Ready to start on this plan?',
+          detail: typeof input.plan === 'string' ? input.plan : describeInput(input),
+          markdown: typeof input.plan === 'string',
+          options: [
+            { id: 'plan:acceptEdits', label: 'Start, accept edits', kind: 'allow' },
+            { id: 'plan:default', label: 'Start, ask first', kind: 'allow-always' },
+            { id: 'deny', label: 'Keep planning', kind: 'deny' },
+          ],
+        })
+        return
+      }
       const options = [
         { id: 'allow', label: 'Allow', kind: 'allow' as const },
         ...(suggestions?.length ? [{ id: 'always', label: 'Always allow', kind: 'allow-always' as const }] : []),

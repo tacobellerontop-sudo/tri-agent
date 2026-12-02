@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { applyEvent, mergeUsage, type ChatItem, type Conversation, type ModelOption, type UsageInfo } from '../../shared/chat'
+import { applyEvent, mergeUsage, type ChatItem, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
 import { renderMarkdown } from '../lib/markdown'
 import ToolCard from './ToolCard'
 import ModelPicker from './ModelPicker'
 import UsageMeter from './UsageMeter'
+import ModePicker, { nextMode } from './ModePicker'
 
 const AGENT_ICON: Record<string, string> = { claude: '◈', opencode: '◉', pi: '◎' }
 
@@ -25,6 +26,8 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   const [model, setModel] = useState(meta.model)
   const [effort, setEffort] = useState(meta.effort)
   const [usage, setUsage] = useState<UsageInfo>({})
+  const [modes, setModes] = useState<PermissionModeOption[]>([])
+  const [mode, setMode] = useState(meta.permissionMode)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -42,6 +45,8 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
         if (event.effort) setEffort(event.effort)
       }
       else if (event.type === 'usage') setUsage((u) => mergeUsage(u, event.usage))
+      else if (event.type === 'modes') { setModes(event.modes); setMode(event.current) }
+      else if (event.type === 'mode') setMode(event.mode)
       else if (event.type === 'title') setTitle(event.title)
       else if (event.type === 'busy') setBusy(event.busy)
       else if (event.type === 'exit') setExited(true)
@@ -55,6 +60,8 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
       setModel(st.model)
       if (st.effort) setEffort(st.effort)
       setUsage((u) => mergeUsage(st.usage, u))
+      if (st.modes.length) setModes(st.modes)
+      if (st.mode) setMode(st.mode)
       setTitle(st.title)
     })
     return unsub
@@ -87,6 +94,13 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
       send()
     } else if (e.key === 'Escape' && busy) {
       void window.electronAPI.chatInterrupt()
+    } else if (e.key === 'Tab' && e.shiftKey) {
+      // Shift+Tab cycles the safe permission modes, as in Claude Code.
+      const next = nextMode(modes, mode)
+      if (next) {
+        e.preventDefault()
+        void window.electronAPI.chatSetMode(next)
+      }
     }
   }
 
@@ -187,7 +201,10 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
             </button>
           )}
         </div>
-        <div className="composer-hint">enter to send · shift+enter for a new line</div>
+        <div className="composer-foot">
+          <ModePicker modes={modes} current={mode} onChange={(id) => void window.electronAPI.chatSetMode(id)} />
+          <div className="composer-hint">enter to send · shift+enter for a new line{nextMode(modes, mode) ? ' · shift+tab to switch mode' : ''}</div>
+        </div>
       </div>
     </div>
   )
@@ -290,7 +307,9 @@ function PermissionCard({ item }: { item: Extract<ChatItem, { kind: 'permission'
   return (
     <div className={`permission ${item.resolved ? 'resolved' : ''}`}>
       <div className="permission-title">{item.title}</div>
-      {item.detail && <pre className="permission-detail">{item.detail}</pre>}
+      {item.detail && (item.markdown
+        ? <div className="permission-plan"><Markdown text={item.detail} /></div>
+        : <pre className="permission-detail">{item.detail}</pre>)}
       {item.resolved ? (
         <div className="permission-result">{item.resolved}</div>
       ) : (

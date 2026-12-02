@@ -90,3 +90,11 @@ describe('PiAdapter models and usage', () => {
     expect(h.events.at(-1)).toEqual({ type: 'usage', usage: { context: { used: 60000, max: 200000 }, costUsd: 0.45 } })
   })
 })
+
+describe('PiAdapter permission modes', () => {
+  it('reports its single full-access mode', () => {
+    const h = harness(make)
+    h.adapter.start()
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'modes', current: 'full' }))
+  })
+})

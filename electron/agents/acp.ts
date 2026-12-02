@@ -1,7 +1,13 @@
 // opencode via the Agent Client Protocol (`opencode acp`): JSON-RPC 2.0 over
 // stdio. We're the client: we create or load a session, send prompts, stream
 // `session/update` notifications, and answer `session/request_permission`.
-import type { ModelOption, PermissionOption, ToolStatus } from '../../shared/chat'
+import type { ModelOption, PermissionModeOption, PermissionOption, ToolStatus } from '../../shared/chat'
+
+const ACP_MODES: PermissionModeOption[] = [
+  { id: 'ask', label: 'Ask', description: 'Asks before anything its own rules mark as needing approval.' },
+  { id: 'auto', label: 'Auto-approve', description: 'tri-agent says yes to every approval opencode asks for.', danger: true },
+  { id: 'plan', label: 'Plan', description: "Uses opencode's plan agent: reads and plans, doesn't edit." },
+]
 import { looksLikeAuthError } from '../../shared/chat'
 import { contentToText, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
@@ -19,8 +25,15 @@ export class AcpAdapter implements AgentAdapter {
   /** Config option ids for the model and the thinking level, as the agent names them. */
   private modelConfigId = 'model'
   private effortConfigId: string | null = null
+  /** opencode's agent selector ("build" / "plan"), when it offers one. */
+  private agentModeConfigId: string | null = null
+  private agentModeCurrent: string | null = null
+  private mode: string
+  private modesSent = false
 
-  constructor(private opts: AdapterOptions, private io: AdapterIO) {}
+  constructor(private opts: AdapterOptions, private io: AdapterIO) {
+    this.mode = opts.mode && ACP_MODES.some((m) => m.id === opts.mode) ? opts.mode : 'ask'
+  }
 
   args(): string[] {
     return ['acp']
@@ -58,6 +71,11 @@ export class AcpAdapter implements AgentAdapter {
       const model = this.opts.model
       if (model && model !== 'default') await this.applyModel(model)
       if (this.opts.effort && this.effortConfigId) await this.applyEffort(this.opts.effort)
+      if (this.mode === 'plan' && this.agentModeConfigId) await this.applyAgentMode('plan')
+      if (!this.modesSent) {
+        this.modesSent = true
+        this.io.emit({ type: 'modes', modes: this.agentModeConfigId ? ACP_MODES : ACP_MODES.filter((m) => m.id !== 'plan'), current: this.mode })
+      }
 
       for (const text of this.queued.splice(0)) this.sendPrompt(text)
     } catch (e: any) {
@@ -95,6 +113,31 @@ export class AcpAdapter implements AgentAdapter {
     if (this.sessionId && this.effortConfigId) void this.applyEffort(effort)
   }
 
+  setMode(mode: string) {
+    if (!ACP_MODES.some((m) => m.id === mode)) return
+    const wantAgent = mode === 'plan' ? 'plan' : 'build'
+    const apply = this.sessionId && this.agentModeConfigId && this.agentModeCurrent !== wantAgent
+      ? this.applyAgentMode(wantAgent)
+      : Promise.resolve(true)
+    void apply.then((ok) => {
+      if (!ok) return
+      this.mode = mode
+      this.io.emit({ type: 'mode', mode })
+    })
+  }
+
+  private async applyAgentMode(value: string): Promise<boolean> {
+    try {
+      const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.agentModeConfigId, value })
+      this.agentModeCurrent = value
+      this.onConfigOptions(res?.configOptions)
+      return true
+    } catch (e: any) {
+      this.io.emit({ type: 'notice', level: 'error', text: `Couldn't switch opencode to ${value}: ${e?.message ?? e}` })
+      return false
+    }
+  }
+
   private async applyModel(model: string) {
     try {
       const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelConfigId, value: model })
@@ -119,6 +162,11 @@ export class AcpAdapter implements AgentAdapter {
   /** ACP session config options carry the model list (and a thinking level, if the agent has one). */
   private onConfigOptions(opts: unknown) {
     if (!Array.isArray(opts)) return
+    const agentMode = opts.find((o: any) => o?.category === 'mode' || o?.id === 'mode')
+    if (agentMode) {
+      this.agentModeConfigId = String(agentMode.id)
+      if (agentMode.currentValue) this.agentModeCurrent = String(agentMode.currentValue)
+    }
     const model = opts.find((o: any) => o?.category === 'model' || o?.id === 'model')
     if (!model || !Array.isArray(model.options)) return
     this.modelConfigId = String(model.id)
@@ -221,6 +269,14 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private onPermission(rpcId: number | string, params: any) {
+    // Auto-approve: answer for the user with the "allow once" option.
+    if (this.mode === 'auto') {
+      const allow = (params?.options ?? []).find((o: any) => o?.kind === 'allow_once') ?? (params?.options ?? []).find((o: any) => String(o?.kind).startsWith('allow'))
+      if (allow) {
+        this.io.write({ jsonrpc: '2.0', id: rpcId, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } })
+        return
+      }
+    }
     const requestId = `acp-${rpcId}`
     this.permissions.set(requestId, rpcId)
     const options: PermissionOption[] = (params?.options ?? []).map((o: any) => {

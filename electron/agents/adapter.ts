@@ -14,6 +14,8 @@ export interface AdapterOptions {
   model: string
   /** Effort / thinking level, if one was picked. */
   effort?: string
+  /** Permission mode to start in, if one was picked. */
+  mode?: string
   cwd: string
   /** The agent's own session id (pi: session file) to resume, if any. */
   resume?: string
@@ -34,6 +36,8 @@ export interface AgentAdapter {
   setModel(model: string): void
   /** Switch effort / thinking level (live, no restart). */
   setEffort(effort: string): void
+  /** Switch permission mode (live, no restart). */
+  setMode(mode: string): void
 }
 
 export type AdapterFactory = (opts: AdapterOptions, io: AdapterIO) => AgentAdapter

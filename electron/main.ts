@@ -152,6 +152,7 @@ function setupIpc() {
   ipcMain.handle('chat-state',      () => session?.state() ?? null)
   ipcMain.handle('chat-set-model',  (_e, model: string) => session?.setModel(String(model)))
   ipcMain.handle('chat-set-effort', (_e, effort: string) => session?.setEffort(String(effort)))
+  ipcMain.handle('chat-set-mode',   (_e, mode: string) => session?.setMode(String(mode)))
 
   ipcMain.handle('chat-login', async () => {
     if (!session) return { ok: false, error: 'no chat open' }

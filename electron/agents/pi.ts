@@ -27,12 +27,21 @@ export class PiAdapter implements AgentAdapter {
     // Learn the session file early so even an unanswered first prompt can be resumed.
     this.command({ type: 'get_state' })
     this.command({ type: 'get_available_models' })
+    this.io.emit({
+      type: 'modes',
+      modes: [{ id: 'full', label: 'Full access', description: "pi has no permission system: it runs tools without asking." }],
+      current: 'full',
+    })
   }
 
   setModel(model: string) {
     const slash = model.indexOf('/')
     if (slash < 0) return
     this.command({ type: 'set_model', provider: model.slice(0, slash), modelId: model.slice(slash + 1) })
+  }
+
+  setMode(_mode: string) {
+    // pi has a single mode: it never asks before running tools.
   }
 
   setEffort(effort: string) {

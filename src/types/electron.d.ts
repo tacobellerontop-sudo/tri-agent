@@ -1,4 +1,4 @@
-import type { ChatEvent, Conversation, ConversationMeta, ModelOption, UsageInfo } from '../../shared/chat'
+import type { ChatEvent, Conversation, ConversationMeta, ModelOption, PermissionModeOption, UsageInfo } from '../../shared/chat'
 import type { DepsReport, SourcePref } from '../../shared/deps'
 import type { UpdateStatus } from '../../shared/update'
 
@@ -24,6 +24,8 @@ interface ChatState {
   effort?: string
   title: string
   usage: UsageInfo
+  modes: PermissionModeOption[]
+  mode?: string
 }
 
 interface InstallResult {
@@ -57,6 +59,7 @@ interface ElectronAPI {
   chatState:     () => Promise<ChatState | null>
   chatSetModel:  (model: string) => Promise<void>
   chatSetEffort: (effort: string) => Promise<void>
+  chatSetMode:   (mode: string) => Promise<void>
   onChatEvent:   (cb: (payload: { conversationId: string; event: ChatEvent }) => void) => () => void
 
   // History

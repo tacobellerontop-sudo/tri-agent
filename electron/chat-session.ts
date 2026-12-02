@@ -1,6 +1,6 @@
 // One open conversation: its transcript, the agent process behind it, and
 // saving to history as it changes.
-import { applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type UsageInfo } from '../shared/chat'
+import { applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
 import { AgentRunner } from './agents/runner'
 import type { HistoryStore } from './history'
 
@@ -14,6 +14,7 @@ export class ChatSession {
   /** Latest model list from the agent, for a view that opens after it arrived. */
   private models: ModelOption[] = []
   private usage: UsageInfo = {}
+  private modes: PermissionModeOption[] = []
 
   constructor(
     public conv: Conversation,
@@ -36,6 +37,7 @@ export class ChatSession {
         agent: this.conv.meta.agent,
         model: this.conv.meta.model,
         effort: this.conv.meta.effort,
+        mode: this.conv.meta.permissionMode,
         folder: this.conv.meta.folder,
         userData: this.userData,
         resume: this.conv.meta.nativeSessionId,
@@ -79,6 +81,10 @@ export class ChatSession {
     this.runner?.setEffort(effort)
   }
 
+  setMode(mode: string) {
+    this.runner?.setMode(mode)
+  }
+
   rename(title: string) {
     const t = title.replace(/\s+/g, ' ').trim().slice(0, 120)
     if (!t) return
@@ -97,6 +103,8 @@ export class ChatSession {
       effort: this.conv.meta.effort,
       title: this.conv.meta.title,
       usage: this.usage,
+      modes: this.modes,
+      mode: this.conv.meta.permissionMode,
     }
   }
 
@@ -135,6 +143,12 @@ export class ChatSession {
     } else if (ev.type === 'model') {
       if (ev.model && ev.model !== meta.model) meta.model = ev.model
       if (ev.effort && ev.effort !== meta.effort) meta.effort = ev.effort
+      this.scheduleSave()
+    } else if (ev.type === 'modes') {
+      this.modes = ev.modes
+      if (ev.current !== this.conv.meta.permissionMode) { meta.permissionMode = ev.current; this.scheduleSave() }
+    } else if (ev.type === 'mode') {
+      meta.permissionMode = ev.mode
       this.scheduleSave()
     } else if (ev.type === 'usage') {
       this.usage = mergeUsage(this.usage, ev.usage)
