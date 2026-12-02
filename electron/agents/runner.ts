@@ -1,10 +1,10 @@
 // Spawns an agent CLI with plain pipes (no terminal) and wires its JSON-lines
 // stdout into the agent's adapter.
 import { spawn, type ChildProcess } from 'child_process'
-import * as path from 'path'
 import type { AgentId, ChatEvent } from '../../shared/chat'
 import { looksLikeAuthError } from '../../shared/chat'
-import { buildSandboxEnv, resolveCommand } from '../installer'
+import { buildSandboxEnv, withPathFirst } from '../installer'
+import { resolveAgent, type ResolvedAgent } from '../deps'
 import { cmdShimArgs, splitLines } from '../agent-args'
 import type { AdapterFactory, AgentAdapter } from './adapter'
 import { ClaudeAdapter } from './claude'
@@ -35,12 +35,15 @@ export function spawnCommand(exe: string, args: string[]): { file: string; args:
   return { file: exe, args, verbatim: false }
 }
 
-/** Env for an agent: its own sandboxed home, and its install dir on PATH. */
-export function agentEnv(agent: AgentId, userData: string, exe: string): NodeJS.ProcessEnv {
-  const env = buildSandboxEnv(agent, userData)
-  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
-  env[pathKey] = [path.dirname(exe), env[pathKey]].filter(Boolean).join(path.delimiter)
-  return env
+/** Env for an agent: its own sandboxed home, and its install dir (and Node's) first on PATH. */
+export function agentEnv(agent: AgentId, userData: string, resolved: Pick<ResolvedAgent, 'pathDirs'>): NodeJS.ProcessEnv {
+  return withPathFirst(buildSandboxEnv(agent, userData), resolved.pathDirs)
+}
+
+export async function resolveOrThrow(agent: AgentId): Promise<ResolvedAgent> {
+  const resolved = await resolveAgent(agent)
+  if (!resolved) throw new Error(`${agent} isn't installed (or the copy you picked in the launcher is missing)`)
+  return resolved
 }
 
 export class AgentRunner {
@@ -53,8 +56,8 @@ export class AgentRunner {
   constructor(private cfg: RunnerConfig, private onEvent: (ev: ChatEvent) => void) {}
 
   async start() {
-    const exe = await resolveCommand(this.cfg.agent)
-    if (!exe) throw new Error(`${this.cfg.agent} isn't installed or isn't on PATH`)
+    const resolved = await resolveOrThrow(this.cfg.agent)
+    const exe = resolved.exe
     if (this.stopped) return
 
     const cwd = this.cfg.folder || process.env.USERPROFILE || process.env.HOME || '.'
@@ -69,7 +72,7 @@ export class AgentRunner {
 
     const proc = spawn(file, args, {
       cwd,
-      env: agentEnv(this.cfg.agent, this.cfg.userData, exe),
+      env: agentEnv(this.cfg.agent, this.cfg.userData, resolved),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,

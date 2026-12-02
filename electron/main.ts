@@ -12,6 +12,7 @@ import {
   cancelInstall,
   type AgentId,
 } from './installer'
+import { configureDeps, defaultDepsDir, depsDir, report as depsReport, setPreference, type SourcePref } from './deps'
 
 process.env.APP_ROOT = join(__dirname, '..')
 
@@ -26,9 +27,9 @@ let history: HistoryStore
 function createWindow() {
   win = new BrowserWindow({
     width: 460,
-    height: 560,
+    height: 640,
     minWidth: 400,
-    minHeight: 480,
+    minHeight: 520,
     frame: false,
     transparent: false,
     backgroundColor: '#000000',
@@ -89,7 +90,7 @@ function setupIpc() {
   ipcMain.handle('collapse-window', () => {
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
-    win.setSize(460, 560, true)
+    win.setSize(460, 640, true)
     win.center()
   })
 
@@ -189,9 +190,26 @@ function setupIpc() {
   })
 
   ipcMain.handle('cancel-install', () => cancelInstall())
+
+  // ── Dependencies (system vs tri-agent's own copies) ─
+
+  ipcMain.handle('deps-report', () => depsReport())
+
+  ipcMain.handle('deps-set-source', (_e, target: string, pref: SourcePref) => {
+    if (target !== 'node' && !isAgentId(target)) throw new Error(`unknown dependency: ${target}`)
+    setPreference(target, pref)
+    return depsReport()
+  })
+
+  ipcMain.handle('deps-open-folder', async () => {
+    const { mkdirSync } = await import('fs')
+    mkdirSync(depsDir(), { recursive: true })
+    return shell.openPath(depsDir())
+  })
 }
 
 app.whenReady().then(() => {
+  configureDeps(defaultDepsDir(app.getPath('userData')))
   history = new HistoryStore(join(app.getPath('userData'), 'history'), () => {
     if (win && !win.isDestroyed()) win.webContents.send('history-changed')
   })

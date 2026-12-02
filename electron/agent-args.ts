@@ -1,5 +1,5 @@
 // Pure helpers kept free of Electron / child_process imports so they can be unit tested.
-import { AGENT_PACKAGES, type AgentId } from './installer'
+import { AGENT_PACKAGES, type AgentId } from './packages'
 
 export type { AgentId }
 

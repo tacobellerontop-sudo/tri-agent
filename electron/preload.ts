@@ -45,6 +45,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   cancelInstall: () => ipcRenderer.invoke('cancel-install'),
 
+  // Dependencies
+  depsReport:     () => ipcRenderer.invoke('deps-report'),
+  depsSetSource:  (target: string, pref: string) => ipcRenderer.invoke('deps-set-source', target, pref),
+  depsOpenFolder: () => ipcRenderer.invoke('deps-open-folder'),
+
   onInstallData: (cb: (chunk: string) => void) => {
     const h = (_: Electron.IpcRendererEvent, chunk: string) => cb(chunk)
     ipcRenderer.on('install-data', h)

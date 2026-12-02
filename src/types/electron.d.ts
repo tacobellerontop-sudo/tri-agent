@@ -1,4 +1,5 @@
 import type { ChatEvent, Conversation, ConversationMeta } from '../../shared/chat'
+import type { DepsReport, SourcePref } from '../../shared/deps'
 
 declare global {
 
@@ -51,6 +52,11 @@ interface ElectronAPI {
   cancelInstall:   ()                   => Promise<void>
   onInstallData:   (cb: (chunk: string) => void)         => () => void
   onInstallDone:   (cb: (r: InstallDoneEvent) => void)   => () => void
+
+  // Dependencies
+  depsReport:     () => Promise<DepsReport>
+  depsSetSource:  (target: string, pref: SourcePref) => Promise<DepsReport>
+  depsOpenFolder: () => Promise<string>
 }
 
 interface Window {

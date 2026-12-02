@@ -29,5 +29,7 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
+  # Removes %LOCALAPPDATA%\tri-agent\deps (private Node.js + agent CLIs) on uninstall.
+  include: build/installer.nsh
   shortcutName: tri-agent
 

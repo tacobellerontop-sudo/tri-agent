@@ -13,8 +13,34 @@ Supported agents:
 | opencode | `opencode-ai`                   | `opencode` |
 | pi       | `@mariozechner/pi-coding-agent` | `pi`       |
 
-If an agent isn't on your `PATH`, the launcher offers to install it with
-`npm install --global`.
+tri-agent uses agents you already have, and can install private copies of
+the ones you don't. See [Dependencies](#dependencies).
+
+## Dependencies
+
+Each agent, and the Node.js that runs npm-installed agents, can come from one
+of two places. The launcher shows which one is in use and lets you switch:
+
+- **this pc**: an install tri-agent found on your machine. It looks on `PATH`,
+  in npm's global folder, and where each CLI's own installer puts it
+  (`~\.local\bin` for Claude Code's native installer, `~\.opencode\bin`,
+  scoop, pnpm, Volta, bun). Node.js is looked for on `PATH`, in
+  `Program Files\nodejs` and in nvm-windows' folder, and must be 18 or newer.
+- **tri-agent copy**: a private install in `%LOCALAPPDATA%\tri-agent\deps`.
+  Installing an agent from the launcher puts it there with
+  `npm install --global --prefix deps\npm` and its own npm cache in
+  `deps\npm-cache`, so nothing is added to your global npm folder, npm cache
+  or `PATH`. If there's no usable Node.js on the machine (or you pick
+  tri-agent's own), the latest Node.js LTS is downloaded from nodejs.org,
+  checked against its published SHA-256, and unpacked to `deps\node`.
+
+By default tri-agent uses what it finds on the machine and falls back to its
+own copy. Your picks are saved in `deps\settings.json`.
+
+Uninstalling tri-agent deletes `%LOCALAPPDATA%\tri-agent\deps` (see
+`build/installer.nsh`); installs it found on your machine are never touched.
+The portable `.exe` has no uninstaller, so delete that folder by hand (the
+launcher's "tri-agent's folder" link opens it). Auto-updates keep it.
 
 ## How each agent is driven
 
@@ -73,8 +99,11 @@ macOS/Linux for development, but no installers are built for them.
 ## Layout
 
 ```
+build/
+  installer.nsh    NSIS uninstall step that removes tri-agent's deps folder
 shared/
   chat.ts          chat event/item types and the transcript reducer (main + renderer)
+  deps.ts          dependency report types (main + renderer)
 electron/
   main.ts          window, IPC handlers
   preload.ts       window.electronAPI bridge (contextIsolation on)
@@ -83,7 +112,9 @@ electron/
   history.ts       conversation storage
   login.ts         sign-in console window
   agent-args.ts    cmd.exe quoting and line-splitting helpers (unit tested)
-  installer.ts     install detection, npm install, sandbox env
+  packages.ts      agent ids, npm packages and commands
+  deps.ts          finds system vs tri-agent copies of Node.js and the CLIs; private Node.js download
+  installer.ts     installs a CLI into tri-agent's folder, sandbox env
 src/
   App.tsx          launcher ↔ chat screens
   components/      Launcher, ChatView, ToolCard, Sidebar, TitleBar
