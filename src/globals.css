@@ -1387,3 +1387,35 @@ html, body {
 
 .tools-btn:hover:not(:disabled), .tools-btn.on { border-color: var(--fg); color: var(--fg); }
 .tools-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── Git sign-in ─────────────────────────────────── */
+
+.git-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--fg);
+}
+
+.git-account b { font-weight: 600; }
+
+.git-ident {
+  display: block;
+  font-size: 9.5px;
+  color: var(--dim);
+  margin-top: 2px;
+}
+
+.git-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.git-form .folder-picker { width: 100%; }
+
+.git-token { outline: none; }
+.git-token:focus { border-color: #444; }

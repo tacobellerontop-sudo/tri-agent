@@ -273,12 +273,19 @@ export function toolEnv(tools: Record<ToolId, ToolStatus>, dir: string): { pathD
   return { pathDirs, env }
 }
 
+// Extra env every agent gets (the git sign-in). Set by main, so this module
+// stays free of Electron imports.
+let extraAgentEnv: () => Record<string, string> = () => ({})
+export function setExtraAgentEnv(fn: () => Record<string, string>) {
+  extraAgentEnv = fn
+}
+
 export interface ResolvedAgent {
   exe: string
   source: Source
   /** Folders to put first on the agent's PATH: its own, then the tools'. */
   pathDirs: string[]
-  /** Env for the private tool copies in use. */
+  /** Env for the private tool copies in use, and the git sign-in. */
   env: Record<string, string>
 }
 
@@ -288,7 +295,7 @@ export async function resolveAgent(agent: AgentId): Promise<ResolvedAgent | null
   if (!st.active) return null
   const file = st[st.active]!.path
   const te = toolEnv(tools, depsDir())
-  return { exe: file, source: st.active, pathDirs: [path.dirname(file), ...te.pathDirs], env: te.env }
+  return { exe: file, source: st.active, pathDirs: [path.dirname(file), ...te.pathDirs], env: { ...te.env, ...extraAgentEnv() } }
 }
 
 // ── Installing private copies ────────────────────────

@@ -49,6 +49,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   depsReport:     () => ipcRenderer.invoke('deps-report'),
   depsSetSource:  (target: string, pref: string) => ipcRenderer.invoke('deps-set-source', target, pref),
   depsOpenFolder: () => ipcRenderer.invoke('deps-open-folder'),
+
+  // Git sign-in
+  gitAccount:      () => ipcRenderer.invoke('git-account'),
+  gitSignIn:       (token: string) => ipcRenderer.invoke('git-sign-in', token),
+  gitSignOut:      () => ipcRenderer.invoke('git-sign-out'),
+  gitNewTokenPage: () => ipcRenderer.invoke('git-new-token-page'),
   installTool:    (toolId: string) =>
     ipcRenderer.invoke('install-tool', toolId) as Promise<{ success: boolean; error?: string }>,
 

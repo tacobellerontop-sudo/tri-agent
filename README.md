@@ -52,6 +52,28 @@ Node.js first. Your picks are saved in `deps\settings.json`. Rust on Windows
 also needs the Visual Studio C++ Build Tools for linking, which tri-agent
 doesn't install.
 
+### Git sign-in
+
+Under **tools → git sign-in** you can sign the agents in to GitHub with a
+token (the "create one" link opens GitHub's token page with `repo`,
+`workflow` and `read:org` pre-ticked). tri-agent checks the token with
+GitHub and stores it in `%APPDATA%\tri-agent\git\github.json`, encrypted
+with Windows DPAPI via Electron's `safeStorage`.
+
+Your git config and Windows Credential Manager are never touched. Each agent
+process gets the sign-in through its environment only:
+
+- `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` set the commit
+  identity (your GitHub name and `id+login@users.noreply.github.com`) and a
+  credential helper for `https://github.com`. The helper first clears the
+  helpers from your system/global config, so Git Credential Manager is
+  neither asked nor told to save the token, and then answers with the token.
+- `GH_TOKEN`, so the GitHub CLI works too.
+
+Other hosts keep using your normal git credentials. Signing out deletes the
+file, and uninstalling removes it with the rest of tri-agent's data. Chats
+that are already running keep the sign-in they started with.
+
 ### Uninstalling
 
 The uninstaller removes `%LOCALAPPDATA%\tri-agent\deps` and
@@ -137,6 +159,8 @@ electron/
   tools.ts         Node.js, Git, Python, Rust: detection and private installs
   fetcher.ts       verified downloads, unpacking, running installers
   probe.ts         PATH lookups and version probes
+  git-env.ts       env that signs an agent's git/gh in to GitHub (unit tested with real git)
+  git-account.ts   GitHub token check and encrypted storage
   installer.ts     installs a CLI into tri-agent's folder, sandbox env
 src/
   App.tsx          launcher ↔ chat screens

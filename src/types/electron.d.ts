@@ -10,6 +10,12 @@ interface OpenResult {
   busy?: boolean
 }
 
+interface GitIdentity {
+  login: string
+  name?: string
+  email?: string
+}
+
 interface InstallResult {
   success: boolean
   error?: string
@@ -58,6 +64,12 @@ interface ElectronAPI {
   depsSetSource:  (target: string, pref: SourcePref) => Promise<DepsReport>
   depsOpenFolder: () => Promise<string>
   installTool:    (toolId: string) => Promise<InstallResult>
+
+  // Git sign-in
+  gitAccount:      () => Promise<GitIdentity | null>
+  gitSignIn:       (token: string) => Promise<{ ok: boolean; error?: string; account?: GitIdentity }>
+  gitSignOut:      () => Promise<void>
+  gitNewTokenPage: () => Promise<void>
 }
 
 interface Window {

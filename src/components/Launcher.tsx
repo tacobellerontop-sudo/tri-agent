@@ -482,9 +482,88 @@ function ToolsPanel({ deps, disabled, onPick, onInstall, onClose }: {
           </div>
         )
       })}
+      <GitSignIn />
       <button className="runtime-link" onClick={() => window.electronAPI.depsOpenFolder()} title={deps.depsDir}>
         open tri-agent's folder
       </button>
+    </div>
+  )
+}
+
+/**
+ * GitHub sign-in for the agents' git and gh. The token stays encrypted in
+ * tri-agent's data and is handed only to agent processes; your own git
+ * config and Windows Credential Manager aren't touched.
+ */
+function GitSignIn() {
+  const [account, setAccount] = useState<GitIdentity | null | undefined>(undefined)
+  const [editing, setEditing] = useState(false)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { window.electronAPI.gitAccount().then(setAccount) }, [])
+
+  const save = async () => {
+    setBusy(true)
+    setError(null)
+    const res = await window.electronAPI.gitSignIn(token)
+    setBusy(false)
+    if (res.ok) {
+      setAccount(res.account ?? null)
+      setEditing(false)
+      setToken('')
+    } else {
+      setError(res.error ?? 'sign-in failed')
+    }
+  }
+
+  const signOut = async () => {
+    await window.electronAPI.gitSignOut()
+    setAccount(null)
+  }
+
+  return (
+    <div className="tool-row">
+      <span className="launcher-label">git sign-in</span>
+      {account === undefined ? (
+        <div className="tools-intro">checking...</div>
+      ) : account && !editing ? (
+        <div className="git-account">
+          <span>
+            github <b>@{account.login}</b>
+            <span className="git-ident">{account.name} &lt;{account.email}&gt;</span>
+          </span>
+          <button className="runtime-link" onClick={signOut}>sign out</button>
+        </div>
+      ) : editing ? (
+        <div className="git-form">
+          <p className="tools-intro">
+            Paste a GitHub token.{' '}
+            <button className="runtime-link" onClick={() => window.electronAPI.gitNewTokenPage()}>create one on github.com</button>
+            {' '}(repo and workflow scopes are pre-selected). It's stored encrypted in tri-agent and only given to agents.
+          </p>
+          <div className="folder-picker">
+            <input
+              className="folder-path git-token"
+              type="password"
+              placeholder="ghp_... or github_pat_..."
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && token && !busy) void save() }}
+              autoFocus
+            />
+            <button className="folder-btn" onClick={save} disabled={!token || busy}>{busy ? 'checking...' : 'sign in'}</button>
+          </div>
+          {error && <div className="tool-note">{error}</div>}
+          <button className="runtime-link" onClick={() => { setEditing(false); setError(null) }}>cancel</button>
+        </div>
+      ) : (
+        <div className="git-account">
+          <span className="tools-intro">Agents use your PC's git sign-in, if any.</span>
+          <button className="install-banner-btn" onClick={() => setEditing(true)}>sign in to GitHub</button>
+        </div>
+      )}
     </div>
   )
 }

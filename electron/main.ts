@@ -13,7 +13,9 @@ import {
   cancelInstall,
   type AgentId,
 } from './installer'
-import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setPreference, type SourcePref } from './deps'
+import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setExtraAgentEnv, setPreference, type SourcePref } from './deps'
+import { configureGitAccount, gitAccountEnv, gitIdentity, signInWithToken, signOut as gitSignOut } from './git-account'
+import { NEW_TOKEN_URL } from './git-env'
 
 process.env.APP_ROOT = join(__dirname, '..')
 
@@ -214,6 +216,19 @@ function setupIpc() {
     })
   })
 
+  // ── Git sign-in (kept inside tri-agent) ────────────
+  // A running chat keeps the env it started with; new chats pick up changes.
+  ipcMain.handle('git-account', () => gitIdentity())
+  ipcMain.handle('git-sign-in', async (_e, token: string) => {
+    try {
+      return { ok: true, account: await signInWithToken(String(token ?? '')) }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.handle('git-sign-out', () => gitSignOut())
+  ipcMain.handle('git-new-token-page', () => shell.openExternal(NEW_TOKEN_URL))
+
   ipcMain.handle('deps-open-folder', async () => {
     const { mkdirSync } = await import('fs')
     mkdirSync(depsDir(), { recursive: true })
@@ -223,6 +238,8 @@ function setupIpc() {
 
 app.whenReady().then(() => {
   configureDeps(defaultDepsDir(app.getPath('userData')))
+  configureGitAccount(app.getPath('userData'))
+  setExtraAgentEnv(gitAccountEnv)
   history = new HistoryStore(join(app.getPath('userData'), 'history'), () => {
     if (win && !win.isDestroyed()) win.webContents.send('history-changed')
   })
