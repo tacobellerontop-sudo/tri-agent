@@ -121,7 +121,9 @@ Click a chat's title, or double-click it in the sidebar, to rename it.
 
 ## Signing in
 
-The **sign in** button in a chat (also shown on sign-in errors) opens a
+Once an agent is signed in, the button shows the account instead: Claude's
+email (or "API key" / the cloud provider), and for opencode and pi the
+providers they hold credentials for. The **sign in** button in a chat (also shown on sign-in errors) opens a
 console window running the agent's own login flow with the agent's sandboxed
 home: `claude auth login`, `opencode auth login`, or interactive `pi` where
 you type `/login`. The next message you send restarts the agent so it picks up

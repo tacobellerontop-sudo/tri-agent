@@ -27,6 +27,15 @@ export interface ModelOption {
   efforts?: string[]
 }
 
+/** A permission mode: how much the agent may do without asking. */
+export interface PermissionModeOption {
+  id: string
+  label: string
+  description: string
+  /** Lets the agent run anything unasked; the picker asks before switching. */
+  danger?: boolean
+}
+
 /** One plan rate-limit window, e.g. Claude's 5-hour or weekly limit. */
 export interface UsageLimit {
   id: string
@@ -73,6 +82,8 @@ export type ChatItem =
       requestId: string
       title: string
       detail?: string
+      /** Render the detail as markdown (e.g. a plan) instead of plain text. */
+      markdown?: boolean
       options: PermissionOption[]
       /** Label of the option picked, or "cancelled"; unset while waiting. */
       resolved?: string
@@ -95,7 +106,7 @@ export type ChatEvent =
       status?: ToolStatus
       output?: string
     }
-  | { type: 'permission'; requestId: string; title: string; detail?: string; options: PermissionOption[] }
+  | { type: 'permission'; requestId: string; title: string; detail?: string; markdown?: boolean; options: PermissionOption[] }
   | { type: 'permission-resolved'; requestId: string; choice: string }
   | { type: 'plan'; entries: PlanEntry[] }
   | { type: 'notice'; level: 'error' | 'info'; text: string; auth?: boolean }
@@ -105,6 +116,11 @@ export type ChatEvent =
   /** The model or effort level in use changed. */
   | { type: 'model'; model?: string; effort?: string }
   | { type: 'title'; title: string }
+  /** The permission modes the agent supports, and the one in use. */
+  | { type: 'modes'; modes: PermissionModeOption[]; current: string }
+  | { type: 'mode'; mode: string }
+  /** Who the agent is signed in as; label null means not signed in (or unknown). */
+  | { type: 'account'; label: string | null; detail?: string }
   | { type: 'usage'; usage: UsageInfo }
   | { type: 'busy'; busy: boolean }
   | { type: 'session'; sessionId: string }
@@ -120,6 +136,8 @@ export interface ConversationMeta {
   customTitle?: boolean
   /** Effort / thinking level picked in the chat, if any. */
   effort?: string
+  /** Permission mode picked in the chat, if any. */
+  permissionMode?: string
   /** The agent CLI's own session id (or pi session file), used to resume. */
   nativeSessionId?: string
   createdAt: number
@@ -202,6 +220,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
           requestId: ev.requestId,
           title: ev.title,
           detail: ev.detail,
+          ...(ev.markdown ? { markdown: true } : {}),
           options: ev.options,
         },
       ]

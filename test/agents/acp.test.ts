@@ -122,3 +122,44 @@ describe('AcpAdapter models and usage', () => {
     expect(h.events[0]).toEqual({ type: 'usage', usage: { context: { used: 1200, max: 200000 }, costUsd: 0.01 } })
   })
 })
+
+describe('AcpAdapter permission modes', () => {
+  const boot = async (mode?: string) => {
+    const h = harness(make, { mode })
+    h.adapter.start()
+    reply(h, {}); await tick()
+    reply(h, { sessionId: 's', configOptions: [
+      { id: 'model', category: 'model', currentValue: 'a/b', options: [{ value: 'a/b', name: 'A/B' }] },
+      { id: 'mode', category: 'mode', currentValue: 'build', options: [{ value: 'build', name: 'build' }, { value: 'plan', name: 'plan' }] },
+    ] }); await tick()
+    return h
+  }
+
+  it('offers ask, auto-approve and plan', async () => {
+    const h = await boot()
+    const modes = h.events.find((e) => e.type === 'modes') as any
+    expect(modes.current).toBe('ask')
+    expect(modes.modes.map((m: any) => m.id)).toEqual(['ask', 'auto', 'plan'])
+  })
+
+  it('auto-approves permission requests without a card', async () => {
+    const h = await boot('auto')
+    h.feed({ jsonrpc: '2.0', id: 9, method: 'session/request_permission', params: { toolCall: { title: 'bash' }, options: [
+      { optionId: 'rej', kind: 'reject_once', name: 'Reject' }, { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+    ] } })
+    expect(h.writes.at(-1)).toEqual({ jsonrpc: '2.0', id: 9, result: { outcome: { outcome: 'selected', optionId: 'once' } } })
+    expect(h.items.filter((i) => i.kind === 'permission')).toHaveLength(0)
+  })
+
+  it("switches opencode's agent to plan and back", async () => {
+    const h = await boot()
+    h.adapter.setMode('plan')
+    expect(h.writes.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { configId: 'mode', value: 'plan' } })
+    reply(h, {}); await tick()
+    expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'plan' })
+    h.adapter.setMode('ask')
+    expect(h.writes.at(-1)).toMatchObject({ params: { configId: 'mode', value: 'build' } })
+    reply(h, {}); await tick()
+    expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'ask' })
+  })
+})

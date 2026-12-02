@@ -180,3 +180,40 @@ describe('ClaudeAdapter models and usage', () => {
     expect(h.writes.map((w) => w.request.subtype)).toEqual(['get_usage', 'get_context_usage'])
   })
 })
+
+describe('ClaudeAdapter permission modes', () => {
+  it('starts in the saved mode and lists the modes after initialize', () => {
+    const h = harness(make, { mode: 'acceptEdits' })
+    const args = h.adapter.args().join(' ')
+    expect(args).toContain('--permission-mode acceptEdits')
+    expect(args).toContain('--allow-dangerously-skip-permissions')
+    h.adapter.start()
+    h.feed({ type: 'control_response', response: { subtype: 'success', request_id: h.writes[0].request_id, response: { current_permission_mode: 'acceptEdits', models: [] } } })
+    const modes = h.events.find((e) => e.type === 'modes') as any
+    expect(modes.current).toBe('acceptEdits')
+    expect(modes.modes.map((m: any) => m.id)).toEqual(['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'])
+    expect(modes.modes.find((m: any) => m.id === 'bypassPermissions').danger).toBe(true)
+  })
+
+  it('switches mode live and follows mode changes Claude reports', () => {
+    const h = harness(make)
+    h.adapter.setMode('plan')
+    expect(h.writes[0].request).toEqual({ subtype: 'set_permission_mode', mode: 'plan' })
+    h.feed({ type: 'control_response', response: { subtype: 'success', request_id: h.writes[0].request_id } })
+    expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'plan' })
+    h.feed({ type: 'system', subtype: 'status', permissionMode: 'default' })
+    expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'default' })
+  })
+
+  it('shows a plan approval card that leaves plan mode', () => {
+    const h = harness(make)
+    h.feed({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '1. Do it' } } })
+    expect(h.items[0]).toMatchObject({ kind: 'permission', title: 'Ready to start on this plan?', detail: '1. Do it', markdown: true })
+    h.adapter.answer('p1', 'plan:acceptEdits')
+    expect(h.writes.at(-1).response.response).toEqual({
+      behavior: 'allow', updatedInput: { plan: '1. Do it' },
+      updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    })
+    expect(h.events).toContainEqual({ type: 'mode', mode: 'acceptEdits' })
+  })
+})

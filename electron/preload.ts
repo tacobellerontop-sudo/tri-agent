@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chatState:     ()                                 => ipcRenderer.invoke('chat-state'),
   chatSetModel:  (model: string)                    => ipcRenderer.invoke('chat-set-model', model),
   chatSetEffort: (effort: string)                   => ipcRenderer.invoke('chat-set-effort', effort),
+  chatSetMode:   (mode: string)                     => ipcRenderer.invoke('chat-set-mode', mode),
 
   onChatEvent: (cb: (payload: { conversationId: string; event: unknown }) => void) => {
     const h = (_: Electron.IpcRendererEvent, p: { conversationId: string; event: unknown }) => cb(p)
