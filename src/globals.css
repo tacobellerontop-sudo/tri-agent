@@ -1780,3 +1780,7 @@ html, body {
   background: #0a0a0a;
   border: 1px solid #1f1f1f;
 }
+
+.account-btn { display: flex; align-items: center; gap: 6px; max-width: 200px; letter-spacing: 0.02em; }
+.account-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }

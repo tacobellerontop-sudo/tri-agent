@@ -2,6 +2,8 @@
 // saving to history as it changes.
 import { applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
 import { AgentRunner } from './agents/runner'
+import { localAccount, type AccountLabel } from './account'
+import { buildSandboxEnv } from './installer'
 import type { HistoryStore } from './history'
 
 export class ChatSession {
@@ -15,6 +17,7 @@ export class ChatSession {
   private models: ModelOption[] = []
   private usage: UsageInfo = {}
   private modes: PermissionModeOption[] = []
+  private account: AccountLabel = { label: null }
 
   constructor(
     public conv: Conversation,
@@ -45,6 +48,7 @@ export class ChatSession {
       (ev) => { if (this.runner === runner) this.onEvent(ev) },
     )
     this.runner = runner
+    this.checkLocalAccount()
     await runner.start()
   }
 
@@ -53,6 +57,7 @@ export class ChatSession {
     const t = text.trim()
     if (!t) return
     this.onEvent({ type: 'user', text: t })
+    this.checkLocalAccount()
     if (this.restartOnNextPrompt || !this.runner?.running) {
       this.restartOnNextPrompt = false
       try {
@@ -71,6 +76,16 @@ export class ChatSession {
 
   answer(requestId: string, optionId: string) {
     this.runner?.answer(requestId, optionId)
+  }
+
+  /** opencode and pi keep credentials on disk; claude reports its account itself. */
+  private checkLocalAccount() {
+    const agent = this.conv.meta.agent
+    if (agent === 'claude') return
+    let home = ''
+    try { home = buildSandboxEnv(agent, this.userData).HOME ?? '' } catch { return }
+    const acct = localAccount(agent, home)
+    if (acct.label !== this.account.label || acct.detail !== this.account.detail) this.onEvent({ type: 'account', ...acct })
   }
 
   setModel(model: string) {
@@ -104,6 +119,7 @@ export class ChatSession {
       title: this.conv.meta.title,
       usage: this.usage,
       modes: this.modes,
+      account: this.account,
       mode: this.conv.meta.permissionMode,
     }
   }
@@ -150,6 +166,8 @@ export class ChatSession {
     } else if (ev.type === 'mode') {
       meta.permissionMode = ev.mode
       this.scheduleSave()
+    } else if (ev.type === 'account') {
+      this.account = { label: ev.label, detail: ev.detail }
     } else if (ev.type === 'usage') {
       this.usage = mergeUsage(this.usage, ev.usage)
     } else if (ev.type === 'title') {

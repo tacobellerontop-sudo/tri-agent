@@ -1,6 +1,7 @@
 // Claude Code in print mode with stream-json on both stdin and stdout: the same
 // protocol the Claude Agent SDK uses. Permission prompts arrive as
 // `can_use_tool` control requests because of --permission-prompt-tool stdio.
+import { claudeAccount } from '../account'
 import { looksLikeAuthError, type ModelOption, type PermissionModeOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
 
 export const CLAUDE_MODES: PermissionModeOption[] = [
@@ -52,6 +53,7 @@ export class ClaudeAdapter implements AgentAdapter {
   start() {
     this.control({ subtype: 'initialize' }, (res) => {
       if (!res.ok) return
+      this.io.emit({ type: 'account', ...claudeAccount(res.response?.account) })
       this.mode = String(res.response?.current_permission_mode || this.opts.mode || 'default')
       this.io.emit({ type: 'modes', modes: CLAUDE_MODES, current: this.mode })
       if (!Array.isArray(res.response?.models)) return

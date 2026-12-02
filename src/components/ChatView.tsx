@@ -28,6 +28,7 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   const [usage, setUsage] = useState<UsageInfo>({})
   const [modes, setModes] = useState<PermissionModeOption[]>([])
   const [mode, setMode] = useState(meta.permissionMode)
+  const [account, setAccount] = useState<{ label: string | null; detail?: string }>({ label: null })
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -47,6 +48,7 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
       else if (event.type === 'usage') setUsage((u) => mergeUsage(u, event.usage))
       else if (event.type === 'modes') { setModes(event.modes); setMode(event.current) }
       else if (event.type === 'mode') setMode(event.mode)
+      else if (event.type === 'account') setAccount({ label: event.label, detail: event.detail })
       else if (event.type === 'title') setTitle(event.title)
       else if (event.type === 'busy') setBusy(event.busy)
       else if (event.type === 'exit') setExited(true)
@@ -62,6 +64,7 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
       setUsage((u) => mergeUsage(st.usage, u))
       if (st.modes.length) setModes(st.modes)
       if (st.mode) setMode(st.mode)
+      if (st.account?.label) setAccount(st.account)
       setTitle(st.title)
     })
     return unsub
@@ -152,9 +155,20 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
             onModel={(id) => void window.electronAPI.chatSetModel(id)}
             onEffort={(lvl) => void window.electronAPI.chatSetEffort(lvl)}
           />
-          <button className="ghost-btn" onClick={signIn} title={`Open a window to sign in to ${meta.agent}`}>
-            sign in
-          </button>
+          {account.label ? (
+            <button
+              className="ghost-btn account-btn"
+              onClick={signIn}
+              title={`${account.detail ?? `Signed in as ${account.label}`}\nClick to sign in again or switch account`}
+            >
+              <span className="account-dot" />
+              <span className="account-label">{account.label}</span>
+            </button>
+          ) : (
+            <button className="ghost-btn" onClick={signIn} title={`Open a window to sign in to ${meta.agent}`}>
+              sign in
+            </button>
+          )}
         </div>
       </header>
 

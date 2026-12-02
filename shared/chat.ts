@@ -119,6 +119,8 @@ export type ChatEvent =
   /** The permission modes the agent supports, and the one in use. */
   | { type: 'modes'; modes: PermissionModeOption[]; current: string }
   | { type: 'mode'; mode: string }
+  /** Who the agent is signed in as; label null means not signed in (or unknown). */
+  | { type: 'account'; label: string | null; detail?: string }
   | { type: 'usage'; usage: UsageInfo }
   | { type: 'busy'; busy: boolean }
   | { type: 'session'; sessionId: string }

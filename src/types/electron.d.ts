@@ -26,6 +26,7 @@ interface ChatState {
   usage: UsageInfo
   modes: PermissionModeOption[]
   mode?: string
+  account: { label: string | null; detail?: string }
 }
 
 interface InstallResult {
