@@ -51,6 +51,8 @@ interface ElectronAPI {
 
   // Chat
   chatNew:       (cfg: { agent: string; model: string; folder: string }) => Promise<OpenResult>
+  /** Opens the agent's cloud environment (claude.ai/code) in its own window. */
+  openOnline:    (agent: string) => Promise<{ ok: boolean; error?: string }>
   chatOpen:      (id: string) => Promise<OpenResult>
   chatSend:      (text: string) => Promise<void>
   chatInterrupt: () => Promise<void>

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Chat
   chatNew:       (cfg: { agent: string; model: string; folder: string }) => ipcRenderer.invoke('chat-new', cfg),
+  openOnline:    (agent: string)                    => ipcRenderer.invoke('open-online', agent),
   chatOpen:      (id: string)                       => ipcRenderer.invoke('chat-open', id),
   chatSend:      (text: string)                     => ipcRenderer.invoke('chat-send', text),
   chatInterrupt: ()                                 => ipcRenderer.invoke('chat-interrupt'),

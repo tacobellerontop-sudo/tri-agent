@@ -1784,3 +1784,17 @@ html, body {
 .account-btn { display: flex; align-items: center; gap: 6px; max-width: 200px; letter-spacing: 0.02em; }
 .account-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .account-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+
+/* ── Online environment ── */
+
+.online-note {
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.online-note.opened {
+  margin-top: 0;
+  color: var(--fg);
+}
