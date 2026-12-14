@@ -16,9 +16,11 @@ import {
 import { configureDeps, defaultDepsDir, depsDir, isToolId, report as depsReport, setExtraAgentEnv, setPreference, type SourcePref } from './deps'
 import { configureGitAccount, gitAccountEnv, gitIdentity, signInWithToken, signOut as gitSignOut } from './git-account'
 import { NEW_TOKEN_URL } from './git-env'
+import { closeOnline, configureOnlineSwitches, openOnline } from './online'
 import { applyUpdate, checkNow, startUpdater, updateStatus } from './updater'
 
 process.env.APP_ROOT = join(__dirname, '..')
+configureOnlineSwitches()
 
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 const MAIN_DIST = join(process.env.APP_ROOT, 'dist-electron')
@@ -59,6 +61,9 @@ function createWindow() {
       openExternal(url)
     }
   })
+
+  // The online window belongs to this one.
+  win.on('closed', closeOnline)
 
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
@@ -136,6 +141,12 @@ function setupIpc() {
     const res = await openSession(next)
     if (!res.ok) { session?.close(); session = null }
     return res
+  })
+
+  // Online: the agent runs in its provider's cloud, shown in its own window.
+  ipcMain.handle('open-online', (_e, agent: string) => {
+    if (!isAgentId(agent)) return { ok: false, error: `unknown agent: ${agent}` }
+    return openOnline(agent)
   })
 
   ipcMain.handle('chat-open', async (_e, id: string) => {

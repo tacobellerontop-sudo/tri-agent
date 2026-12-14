@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import type { AgentConfig } from '../App'
+import { NO_ONLINE_REASON, hasOnline } from '../../shared/online'
 import { TOOL_IDS, type DepStatus, type DepsReport, type Source, type ToolId, type ToolStatus } from '../../shared/deps'
 
 type AgentId = 'claude' | 'opencode' | 'pi'
+type Environment = 'local' | 'online'
 type InstallStatus = 'checking' | 'installed' | 'missing' | 'installing' | 'error'
 
 const AGENTS = [
@@ -41,6 +43,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const [agentId,  setAgentId]  = useState<AgentId>('claude')
   const [model,    setModel]    = useState(AGENTS[0].models[0])
   const [folder,   setFolder]   = useState('')
+  // Where the agent runs: this PC (in a folder) or its provider's cloud
+  const [env,      setEnv]      = useState<Environment>('local')
+  const [onlineOpened, setOnlineOpened] = useState(false)
   const [busy,     setBusy]     = useState(false)
   const [launchError, setLaunchError] = useState<string | null>(null)
 
@@ -98,6 +103,8 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const selectAgent = (id: AgentId) => {
     setAgentId(id)
     setLaunchError(null)
+    setOnlineOpened(false)
+    if (!hasOnline(id)) setEnv('local')
     setModel(AGENTS.find((a) => a.id === id)!.models[0])
   }
 
@@ -169,6 +176,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   }
 
   const launch = async () => {
+    if (online) return launchOnline()
     if (!folder || busy) return
     setBusy(true)
     setLaunchError(null)
@@ -179,10 +187,20 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
     }
   }
 
+  const launchOnline = async () => {
+    setLaunchError(null)
+    const res = await window.electronAPI.openOnline(agentId)
+    if (res.ok) setOnlineOpened(true)
+    else setLaunchError(res.error ?? 'could not open the online environment')
+  }
+
   const selectedAgent = AGENTS.find((a) => a.id === agentId)!
   const selectedStatus = status[agentId]
   const selectedDeps = deps?.agents[agentId]
-  const canLaunch = !!folder && !busy && selectedStatus === 'installed'
+  const online = env === 'online' && hasOnline(agentId)
+  // Online needs nothing installed on this PC.
+  const canLaunch = online ? !busy : !!folder && !busy && selectedStatus === 'installed'
+  const showLocal = !hideMain && !online
 
   return (
     <div className="launcher">
@@ -227,8 +245,45 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
         </div>
       </div>}
 
+      {/* Where the agent runs: this PC or online */}
+      {!hideMain && (
+        <div className="launcher-section">
+          <span className="launcher-label">runs on</span>
+          <div className="source-toggle" role="radiogroup" aria-label="runs on">
+            <button
+              role="radio"
+              aria-checked={!online}
+              className={!online ? 'on' : ''}
+              onClick={() => { setEnv('local'); setLaunchError(null) }}
+            >
+              this pc
+            </button>
+            <button
+              role="radio"
+              aria-checked={online}
+              className={online ? 'on' : ''}
+              onClick={() => { setEnv('online'); setLaunchError(null); setOnlineOpened(false) }}
+              disabled={!hasOnline(agentId)}
+              title={NO_ONLINE_REASON[agentId] ?? "runs in Claude's cloud (claude.ai/code)"}
+            >
+              online{hasOnline(agentId) ? '' : ' · claude only'}
+            </button>
+          </div>
+          {online && (
+            <div className="online-note">
+              Runs in Claude's cloud on claude.ai/code, in its own window. Sign in with a claude.ai
+              Pro, Max, Team or Enterprise account, then pick a GitHub repository there instead of
+              a folder. Nothing is installed on this PC, and it keeps running if you close tri-agent.
+            </div>
+          )}
+          {!online && !hasOnline(agentId) && NO_ONLINE_REASON[agentId] && (
+            <div className="source-meta"><span className="source-path">{NO_ONLINE_REASON[agentId]}</span></div>
+          )}
+        </div>
+      )}
+
       {/* Where the selected agent comes from */}
-      {!hideMain && selectedDeps && (
+      {showLocal && selectedDeps && (
         <SourcePicker
           label="source"
           dep={selectedDeps}
@@ -240,7 +295,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
       )}
 
       {/* Install banner — shown when the copy the user picked isn't there */}
-      {(selectedStatus === 'missing' || selectedStatus === 'error') && selectedDeps && (
+      {!online && (selectedStatus === 'missing' || selectedStatus === 'error') && selectedDeps && (
         selectedDeps.preferred === 'system' ? (
           <div className="install-banner">
             <span className="install-banner-text">{agentId} wasn't found on this PC</span>
@@ -304,7 +359,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
       )}
 
       {/* Model select — only when installed */}
-      {!hideMain && selectedStatus === 'installed' && (
+      {showLocal && selectedStatus === 'installed' && (
         <div className="launcher-section">
           <span className="launcher-label">model</span>
           <div className="model-select">
@@ -318,7 +373,7 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
       )}
 
       {/* Folder picker — only when installed */}
-      {!hideMain && selectedStatus === 'installed' && (
+      {showLocal && selectedStatus === 'installed' && (
         <div className="launcher-section">
           <span className="launcher-label">folder</span>
           <div className="folder-picker">
@@ -336,8 +391,12 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
         </div>
       )}
 
+      {!hideMain && online && onlineOpened && !launchError && (
+        <div className="online-note opened">opened claude online in a new window</div>
+      )}
+
       {/* Developer tools the agents get (Node.js, Git, Python, Rust) */}
-      {!hideMain && deps && <ToolsLine deps={deps} onOpen={() => setShowTools(true)} />}
+      {showLocal && deps && <ToolsLine deps={deps} onOpen={() => setShowTools(true)} />}
 
       {showTools && !showLog && !deps && <div className="tools-intro">checking what's installed...</div>}
 
@@ -359,7 +418,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
             disabled={!canLaunch}
             onClick={launch}
           >
-            {busy ? 'launching...' : selectedStatus === 'checking' ? 'checking...' : 'launch →'}
+            {online
+              ? 'open online →'
+              : busy ? 'launching...' : selectedStatus === 'checking' ? 'checking...' : 'launch →'}
           </button>
           {onShowHistory && (
             <button className="history-link" onClick={onShowHistory}>past chats</button>

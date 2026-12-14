@@ -84,6 +84,34 @@ auto-updates. Tools and CLIs it found on your machine are left alone. The
 portable `.exe` has no uninstaller: delete those two folders by hand ("open
 tri-agent's folder" under "manage tools" opens the first).
 
+## Online (claude only)
+
+Under **runs on**, pick **online** instead of **this pc** to run Claude in
+Anthropic's cloud ([Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web))
+rather than on your PC. tri-agent opens claude.ai/code in its own window: you
+sign in to claude.ai there (Pro, Max, Team or Enterprise) and pick a GitHub
+repository instead of a folder. Nothing needs to be installed locally, and the
+session keeps running after you close the window.
+
+It's claude.ai's own UI rather than tri-agent's chat view because the
+`claude` CLI can start a cloud session (`claude --cloud`) and queue messages
+into it, but has no way to read the replies back. opencode and pi have no
+cloud of their own, so **online** is greyed out for them.
+
+The window is light on memory:
+
+- Nothing is created until you open it, and closing it ends its processes, so
+  it then uses no memory.
+- Minimized for a minute, its page is unloaded, and it reloads where you were
+  when you bring it back.
+- Spellcheck and Chromium's spare renderer process are off, and the title
+  shows how much memory all of tri-agent is using.
+
+Links to anything other than claude.ai and its sign-in pages (Google, Apple,
+GitHub) open in your normal browser. The claude.ai sign-in is kept in
+tri-agent's own browser storage under `%APPDATA%\tri-agent\Partitions`,
+which uninstalling removes.
+
 ## How each agent is driven
 
 tri-agent doesn't scrape a terminal. Each CLI runs headless in its structured
