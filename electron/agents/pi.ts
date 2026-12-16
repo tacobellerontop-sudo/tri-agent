@@ -1,14 +1,16 @@
 // pi in RPC mode (`pi --mode rpc`): commands in, events out, as JSON lines.
 // pi has no tool-permission system, but extensions can ask the user to pick or
 // confirm something; those become permission cards.
-import { looksLikeAuthError, type ModelOption } from '../../shared/chat'
+import { decodeAnswers, looksLikeAuthError, type ModelOption } from '../../shared/chat'
 import { contentToText, type AdapterIO, type AdapterOptions, type AgentAdapter } from './adapter'
 
 export class PiAdapter implements AgentAdapter {
   private seq = 0
   private newText = false
   private newThinking = false
-  private dialogs = new Map<string, 'select' | 'confirm'>()
+  private dialogs = new Map<string, 'select' | 'confirm' | 'input'>()
+  // Question text of open input dialogs, to find their answer.
+  private inputs = new Map<string, string>()
   private models: ModelOption[] = []
   private current?: string
   private thinking?: string
@@ -64,8 +66,15 @@ export class PiAdapter implements AgentAdapter {
     if (!kind) return
     this.dialogs.delete(requestId)
     if (optionId === '__cancel') {
+      this.inputs.delete(requestId)
       this.io.write({ type: 'extension_ui_response', id: requestId, cancelled: true })
       this.io.emit({ type: 'permission-resolved', requestId, choice: 'cancelled' })
+    } else if (kind === 'input') {
+      const answers = decodeAnswers(optionId)
+      const value = answers ? (answers[this.inputs.get(requestId) ?? ''] ?? Object.values(answers)[0] ?? '') : optionId
+      this.inputs.delete(requestId)
+      this.io.write({ type: 'extension_ui_response', id: requestId, value })
+      this.io.emit({ type: 'permission-resolved', requestId, choice: value || '(empty)' })
     } else if (kind === 'confirm') {
       this.io.write({ type: 'extension_ui_response', id: requestId, confirmed: optionId === 'yes' })
       this.io.emit({ type: 'permission-resolved', requestId, choice: optionId === 'yes' ? 'Yes' : 'No' })
@@ -198,8 +207,17 @@ export class PiAdapter implements AgentAdapter {
         ],
       })
     } else if (msg.method === 'input' || msg.method === 'editor') {
-      // Free-text dialogs aren't supported in chat yet: decline so pi carries on.
-      this.io.write({ type: 'extension_ui_response', id, cancelled: true })
+      // Free-text dialogs become a question card with only a text answer.
+      this.dialogs.set(id, 'input')
+      const question = String(msg.title ?? 'Your answer')
+      this.inputs.set(id, question)
+      this.io.emit({
+        type: 'permission',
+        requestId: id,
+        title: 'pi has a question',
+        questions: [{ question, options: [] }],
+        options: [{ id: '__cancel', label: 'Cancel', kind: 'deny' }],
+      })
     } else if (msg.method === 'notify' && msg.message) {
       this.io.emit({ type: 'notice', level: msg.notifyType === 'error' ? 'error' : 'info', text: String(msg.message) })
     }

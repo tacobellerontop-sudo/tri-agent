@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PiAdapter } from '../../electron/agents/pi'
 import { harness } from './harness'
+import { encodeAnswers } from '../../shared/chat'
 
 const make = (o: any, io: any) => new PiAdapter(o, io)
 
@@ -50,8 +51,10 @@ describe('PiAdapter', () => {
     h.adapter.answer('u2', 'B')
     expect(h.writes.at(-1)).toEqual({ type: 'extension_ui_response', id: 'u2', value: 'B' })
     h.feed({ type: 'extension_ui_request', id: 'u3', method: 'input', title: 'Name?' })
-    expect(h.writes.at(-1)).toEqual({ type: 'extension_ui_response', id: 'u3', cancelled: true })
-    expect(h.items.filter((i) => i.kind === 'permission').map((i) => i.kind === 'permission' && i.resolved)).toEqual(['Yes', 'B'])
+    expect(h.items.at(-1)).toMatchObject({ kind: 'permission', questions: [{ question: 'Name?', options: [] }] })
+    h.adapter.answer('u3', encodeAnswers({ 'Name?': 'Ada' }))
+    expect(h.writes.at(-1)).toEqual({ type: 'extension_ui_response', id: 'u3', value: 'Ada' })
+    expect(h.items.filter((i) => i.kind === 'permission').map((i) => i.kind === 'permission' && i.resolved)).toEqual(['Yes', 'B', 'Ada'])
   })
 })
 

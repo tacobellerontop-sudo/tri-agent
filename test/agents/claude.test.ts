@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ClaudeAdapter } from '../../electron/agents/claude'
 import { harness } from './harness'
+import { encodeAnswers } from '../../shared/chat'
 
 const make = (o: any, io: any) => new ClaudeAdapter(o, io)
 
@@ -215,5 +216,42 @@ describe('ClaudeAdapter permission modes', () => {
       updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
     })
     expect(h.events).toContainEqual({ type: 'mode', mode: 'acceptEdits' })
+  })
+})
+
+describe('ClaudeAdapter AskUserQuestion', () => {
+  const questions = [
+    { question: 'Which account should own the repo?', header: 'GH account', multiSelect: false, options: [
+      { label: 'Mine', description: 'Sign in with your own account' },
+      { label: 'The token one', description: 'Use GH_TOKEN' },
+    ] },
+    { question: 'What should it include?', header: 'Contents', multiSelect: true, options: [{ label: 'README' }, { label: 'License' }] },
+  ]
+
+  it('shows a question card and returns the answers as the tool input', () => {
+    const h = harness(make)
+    h.feed({ type: 'control_request', request_id: 'q1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions } } })
+    expect(h.items[0]).toMatchObject({ kind: 'permission', title: 'Claude has some questions', questions: [
+      { question: 'Which account should own the repo?', header: 'GH account', options: [{ label: 'Mine', description: 'Sign in with your own account' }, { label: 'The token one', description: 'Use GH_TOKEN' }] },
+      { question: 'What should it include?', header: 'Contents', multiSelect: true, options: [{ label: 'README' }, { label: 'License' }] },
+    ] })
+    const answers = { 'Which account should own the repo?': 'Mine', 'What should it include?': 'README, License' }
+    h.adapter.answer('q1', encodeAnswers(answers))
+    expect(h.writes.at(-1).response.response).toEqual({ behavior: 'allow', updatedInput: { questions, answers } })
+    expect(h.items[0]).toMatchObject({ resolved: 'Mine · README, License' })
+  })
+
+  it('skipping a question denies the tool', () => {
+    const h = harness(make)
+    h.feed({ type: 'control_request', request_id: 'q2', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions } } })
+    h.adapter.answer('q2', 'deny')
+    expect(h.writes.at(-1).response.response.behavior).toBe('deny')
+  })
+
+  it('falls back to a plain permission card for malformed input', () => {
+    const h = harness(make)
+    h.feed({ type: 'control_request', request_id: 'q3', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: 'nope' } } })
+    expect(h.items[0]).toMatchObject({ title: 'Allow AskUserQuestion?' })
+    expect(h.items[0]).not.toHaveProperty('questions')
   })
 })
