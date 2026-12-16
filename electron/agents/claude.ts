@@ -18,6 +18,8 @@ import { contentToText, describeInput, type AdapterIO, type AdapterOptions, type
 interface PendingPermission {
   input: Record<string, unknown>
   suggestions?: unknown[]
+  /** An AskUserQuestion card: the question texts it asks. */
+  questions?: string[]
 }
 
 export class ClaudeAdapter implements AgentAdapter {
@@ -36,6 +38,8 @@ export class ClaudeAdapter implements AgentAdapter {
   private inTurn = false
   /** uuids of prompts we sent that no result has reported as answered yet. */
   private unanswered = new Set<string>()
+  /** Protocol capabilities the CLI advertised on system/init. */
+  private capabilities = new Set<string>()
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -121,6 +125,9 @@ export class ClaudeAdapter implements AgentAdapter {
    * person can steer without stopping the agent.
    */
   prompt(text: string) {
+    // Typing instead of answering an open question: close the card so Claude
+    // carries on and reads the message as the reply.
+    for (const [id, p] of [...this.pending]) if (p.questions) this.repliedInChat(id, p)
     const uuid = randomUUID()
     const steering = this.busy
     this.unanswered.add(uuid)
@@ -143,6 +150,22 @@ export class ClaudeAdapter implements AgentAdapter {
       this.unanswered.clear()
       this.setBusy(false)
     }
+  }
+
+  private repliedInChat(requestId: string, p: PendingPermission) {
+    this.pending.delete(requestId)
+    const response = this.capabilities.has('ask_user_question_unanswered_v1')
+      ? {
+          behavior: 'allow',
+          updatedInput: {
+            ...p.input,
+            answers: {},
+            annotations: Object.fromEntries(p.questions!.map((q) => [q, { unanswered: 'replied_in_chat' }])),
+          },
+        }
+      : { behavior: 'deny', message: "The user didn't pick an answer and replied in chat instead. Their next message is the reply." }
+    this.io.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+    this.io.emit({ type: 'permission-resolved', requestId, choice: 'Replied in chat' })
   }
 
   private setBusy(busy: boolean) {
@@ -190,6 +213,7 @@ export class ClaudeAdapter implements AgentAdapter {
     switch (msg?.type) {
       case 'system':
         if (msg.subtype === 'init' && msg.session_id) this.io.emit({ type: 'session', sessionId: msg.session_id })
+        if (msg.subtype === 'init' && Array.isArray(msg.capabilities)) this.capabilities = new Set(msg.capabilities.map(String))
         // Claude can change mode itself (e.g. leaving plan mode).
         if (typeof msg.permissionMode === 'string') this.noteMode(msg.permissionMode)
         return
@@ -343,6 +367,7 @@ export class ClaudeAdapter implements AgentAdapter {
       if (req.tool_name === 'AskUserQuestion') {
         const questions = parseQuestions(input.questions)
         if (questions.length) {
+          this.pending.set(msg.request_id, { input, suggestions, questions: questions.map((q) => q.question) })
           this.io.emit({
             type: 'permission',
             requestId: msg.request_id,

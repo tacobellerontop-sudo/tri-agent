@@ -100,4 +100,21 @@ describe('PiAdapter permission modes', () => {
     h.adapter.start()
     expect(h.events).toContainEqual(expect.objectContaining({ type: 'modes', current: 'full' }))
   })
+
+  it('steers a running prompt, and falls back to a follow-up on a pi without steering', () => {
+    const h = harness(make)
+    h.adapter.prompt('build it')
+    h.feed({ id: 'tri-1', type: 'response', command: 'prompt', success: true }, { type: 'agent_start' })
+    h.adapter.prompt('skip the tests')
+    expect(h.writes.at(-1)).toEqual({ id: 'tri-2', type: 'prompt', message: 'skip the tests', streamingBehavior: 'steer' })
+    h.feed({ id: 'tri-2', type: 'response', command: 'prompt', success: true })
+
+    h.adapter.prompt('and lint')
+    h.feed({ id: 'tri-3', type: 'response', command: 'prompt', success: false, error: 'Agent is already processing' })
+    expect(h.items.some((i) => i.kind === 'notice')).toBe(false)
+    h.feed({ type: 'agent_end', messages: [] })
+    expect(h.writes.find((w) => w.type === 'prompt' && w.message === 'and lint' && !w.streamingBehavior)).toBeTruthy()
+    expect(h.events.filter((e) => e.type === 'busy').map((e: any) => e.busy)).toEqual([true, false, true])
+  })
 })
+

@@ -86,6 +86,26 @@ describe('AcpAdapter (opencode)', () => {
     expect(h.items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', auth: true })
   })
 
+  it('queues messages sent while a prompt runs and sends them together when it ends', async () => {
+    const h = harness(make)
+    h.adapter.start()
+    reply(h, {}); await tick()
+    reply(h, { sessionId: 's' }); await tick()
+    h.adapter.prompt('go')
+    const first = h.writes.at(-1)
+    h.adapter.prompt('also this')
+    h.adapter.prompt('and that')
+    expect(h.writes.filter((w) => w.method === 'session/prompt')).toHaveLength(1)
+    h.feed({ jsonrpc: '2.0', id: first.id, result: { stopReason: 'end_turn' } })
+    await tick()
+    const second = h.writes.at(-1)
+    expect(second).toMatchObject({ method: 'session/prompt', params: { prompt: [{ type: 'text', text: 'also this\n\nand that' }] } })
+    expect(h.events.some((e) => e.type === 'busy' && !e.busy)).toBe(false)
+    h.feed({ jsonrpc: '2.0', id: second.id, result: { stopReason: 'end_turn' } })
+    await tick()
+    expect(h.events.at(-1)).toEqual({ type: 'busy', busy: false })
+  })
+
   it('refuses client methods it did not advertise', () => {
     const h = harness(make)
     h.feed({ jsonrpc: '2.0', id: 3, method: 'fs/read_text_file', params: {} })

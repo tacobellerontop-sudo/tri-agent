@@ -23,7 +23,7 @@ describe('ClaudeAdapter', () => {
     h.adapter.start()
     h.adapter.prompt('hello')
     expect(h.writes[0]).toMatchObject({ type: 'control_request', request: { subtype: 'initialize' } })
-    expect(h.writes[1]).toEqual({ type: 'user', message: { role: 'user', content: 'hello' }, parent_tool_use_id: null })
+    expect(h.writes[1]).toEqual({ type: 'user', message: { role: 'user', content: 'hello' }, parent_tool_use_id: null, uuid: expect.any(String) })
     expect(h.events).toContainEqual({ type: 'busy', busy: true })
   })
 
@@ -253,5 +253,83 @@ describe('ClaudeAdapter AskUserQuestion', () => {
     h.feed({ type: 'control_request', request_id: 'q3', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: 'nope' } } })
     expect(h.items[0]).toMatchObject({ title: 'Allow AskUserQuestion?' })
     expect(h.items[0]).not.toHaveProperty('questions')
+  })
+
+  describe('steering', () => {
+    const busyEvents = (h: any) => h.events.filter((e: any) => e.type === 'busy').map((e: any) => e.busy)
+
+    it('sends a message typed mid-turn with priority next and stays busy until it is answered', () => {
+      const h = harness(make)
+      h.adapter.prompt('fix the bug')
+      h.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } }, parent_tool_use_id: null })
+      h.adapter.prompt('use the other file')
+      const [first, second] = h.writes.filter((w) => w.type === 'user')
+      expect(first.priority).toBeUndefined()
+      expect(second).toMatchObject({ message: { content: 'use the other file' }, priority: 'next' })
+      // The turn folded both in.
+      h.feed({ type: 'result', subtype: 'success', user_message_uuids: [first.uuid, second.uuid] })
+      expect(busyEvents(h)).toEqual([true, false])
+    })
+
+    it('stays busy when the turn ends before reading the steering message, then runs it', () => {
+      const h = harness(make)
+      h.adapter.prompt('a')
+      h.adapter.prompt('b')
+      const [a, b] = h.writes.filter((w) => w.type === 'user')
+      h.feed({ type: 'result', subtype: 'success', user_message_uuids: [a.uuid] })
+      expect(busyEvents(h)).toEqual([true])
+      h.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm2' } }, parent_tool_use_id: null })
+      h.feed({ type: 'result', subtype: 'success', user_message_uuid: b.uuid })
+      expect(busyEvents(h)).toEqual([true, false])
+    })
+
+    it('treats a result without uuids (older CLI) as answering everything', () => {
+      const h = harness(make)
+      h.adapter.prompt('a')
+      h.adapter.prompt('b')
+      h.feed({ type: 'result', subtype: 'success' })
+      expect(busyEvents(h)).toEqual([true, false])
+      // ...and goes busy again if a turn starts for the late message.
+      h.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm2' } }, parent_tool_use_id: null })
+      expect(busyEvents(h)).toEqual([true, false, true])
+    })
+
+    it('stop between turns stops waiting for queued messages', () => {
+      const h = harness(make)
+      h.adapter.prompt('a')
+      h.adapter.prompt('b')
+      const [a] = h.writes.filter((w) => w.type === 'user')
+      h.feed({ type: 'result', subtype: 'success', user_message_uuids: [a.uuid] })
+      h.adapter.interrupt()
+      expect(busyEvents(h)).toEqual([true, false])
+    })
+
+    const ask = {
+      type: 'control_request', request_id: 'q1',
+      request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which DB?', options: [{ label: 'pg' }, { label: 'sqlite' }] }] } },
+    }
+
+    it('typing while a question is open answers it as replied in chat', () => {
+      const h = harness(make)
+      h.feed({ type: 'system', subtype: 'init', session_id: 's', capabilities: ['ask_user_question_unanswered_v1'] })
+      h.adapter.prompt('start')
+      h.feed(ask)
+      h.adapter.prompt('neither, use duckdb')
+      const resp = h.writes.find((w) => w.type === 'control_response')
+      expect(resp.response).toMatchObject({
+        request_id: 'q1',
+        response: { behavior: 'allow', updatedInput: { answers: {}, annotations: { 'Which DB?': { unanswered: 'replied_in_chat' } } } },
+      })
+      expect(h.writes.indexOf(resp)).toBeLessThan(h.writes.findIndex((w) => w.message?.content === 'neither, use duckdb'))
+      expect(h.events).toContainEqual({ type: 'permission-resolved', requestId: 'q1', choice: 'Replied in chat' })
+    })
+
+    it('denies the question on CLIs without replied-in-chat support', () => {
+      const h = harness(make)
+      h.adapter.prompt('start')
+      h.feed(ask)
+      h.adapter.prompt('neither')
+      expect(h.writes.find((w) => w.type === 'control_response').response.response).toMatchObject({ behavior: 'deny' })
+    })
   })
 })
