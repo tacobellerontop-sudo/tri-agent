@@ -52,6 +52,29 @@ export function staysInOnlineWindow(url: string): boolean {
   return false
 }
 
+// Analytics, ad pixels and support-chat widgets. Each loads scripts and
+// often an iframe (a process of its own), and none is needed to use
+// claude.ai. Feature flags, payments, Cloudflare checks and sign-in pages
+// are deliberately not on this list.
+const TRACKER_DOMAINS = [
+  'googletagmanager.com', 'google-analytics.com', 'analytics.google.com', 'doubleclick.net', 'googleadservices.com',
+  'segment.com', 'segment.io', 'intercom.io', 'intercomcdn.com', 'intercomassets.com',
+  'facebook.net', 'connect.facebook.com', 'hotjar.com', 'hotjar.io', 'bat.bing.com', 'clarity.ms',
+  'ads.linkedin.com', 'snap.licdn.com', 'alb.reddit.com', 'redditstatic.com', 'analytics.tiktok.com',
+  'fullstory.com', 'amplitude.com', 'mixpanel.com', 'heap.io', 'heapanalytics.com',
+]
+
+/** Whether a request from the online window is a tracker that tri-agent blocks to save memory. */
+export function isBlockedTracker(url: string): boolean {
+  let host: string
+  try {
+    host = new URL(url).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  return TRACKER_DOMAINS.some((d) => isHost(host, d))
+}
+
 /** Electron's user agent without the Electron and app tokens, so sign-in pages treat it as Chrome. */
 export function browserUserAgent(ua: string): string {
   return ua

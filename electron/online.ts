@@ -12,7 +12,7 @@
 // tri-agent and is removed when tri-agent is uninstalled.
 import { app, BrowserWindow, session, shell, type Session } from 'electron'
 import type { AgentId } from '../shared/chat'
-import { ONLINE_URL, browserUserAgent, staysInOnlineWindow } from '../shared/online'
+import { ONLINE_URL, browserUserAgent, isBlockedTracker, staysInOnlineWindow } from '../shared/online'
 
 const PARTITION = 'persist:online'
 // Permissions claude.ai can use; anything else (camera, mic, location...) is refused.
@@ -30,18 +30,39 @@ let meterTimer: NodeJS.Timeout | null = null
 let unloadedUrl: string | null = null
 
 /**
- * Called before app ready. Chromium keeps a spare renderer process warm for
- * the next page; tri-agent opens few pages, so that process is only memory.
+ * Called before app ready. Each switch trades a little speed or isolation
+ * for memory, which matters more here than in a general browser:
+ * - No spare renderer: Chromium keeps one warm for the next page, but
+ *   tri-agent opens few pages, so it's only memory.
+ * - No site isolation: every cross-site iframe on claude.ai (sign-in,
+ *   payments...) otherwise gets its own process of 50-100 MB. Measured with
+ *   two such iframes, tri-agent went from 711 to 554 MB. The renderers stay
+ *   sandboxed, and the online window only loads claude.ai and its sign-in pages.
+ * - No back/forward cache: pages left during sign-in redirects aren't kept alive.
+ * - No GPU acceleration: the GPU process is one of Electron's biggest on
+ *   Windows, and both windows are mostly text.
  */
 export function configureOnlineSwitches() {
-  app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess')
+  app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,BackForwardCache')
+  app.commandLine.appendSwitch('disable-site-isolation-trials')
+  app.disableHardwareAcceleration()
 }
 
-/** Memory used by all of tri-agent's processes, in MB (private memory where Windows reports it). */
-export function appMemoryMb(): number {
-  let kb = 0
-  for (const m of app.getAppMetrics()) kb += m.memory.privateBytes ?? m.memory.workingSetSize
-  return Math.round(kb / 1024)
+const mb = (kb: number) => Math.round(kb / 1024)
+
+/**
+ * Memory used by tri-agent's processes, in MB (private memory where Windows
+ * reports it): the claude.ai page, and everything else together.
+ */
+export function appMemory(pagePid?: number): { page: number; total: number } {
+  let page = 0
+  let total = 0
+  for (const m of app.getAppMetrics()) {
+    const kb = m.memory.privateBytes ?? m.memory.workingSetSize
+    total += kb
+    if (m.pid === pagePid) page += kb
+  }
+  return { page: mb(page), total: mb(total) }
 }
 
 function clearTimer(t: NodeJS.Timeout | null) {
@@ -52,7 +73,8 @@ function clearTimer(t: NodeJS.Timeout | null) {
 function showMemory() {
   meterTimer = clearTimer(meterTimer)
   if (!onlineWin || onlineWin.isDestroyed() || onlineWin.isMinimized()) return
-  onlineWin.setTitle(`${TITLE} · tri-agent using ${appMemoryMb()} MB`)
+  const { page, total } = appMemory(onlineWin.webContents.getOSProcessId())
+  onlineWin.setTitle(`${TITLE} · ${total} MB in all (claude.ai page ${page} MB, rest of tri-agent ${total - page} MB)`)
   meterTimer = setTimeout(showMemory, METER_EVERY_MS)
 }
 
@@ -81,6 +103,8 @@ function onlineSession(): Session {
   ses.setUserAgent(browserUserAgent(ses.getUserAgent()))
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED_PERMISSIONS.has(permission)))
   ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission))
+  // Analytics, ad and chat-widget scripts cost memory and frames and do nothing for you here.
+  ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: isBlockedTracker(details.url) }))
   configured = ses
   return ses
 }
