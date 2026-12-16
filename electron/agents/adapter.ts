@@ -67,6 +67,7 @@ export function describeInput(input: unknown): string | undefined {
   }
   try {
     const s = JSON.stringify(input, null, 2)
-    return s.length > 600 ? s.slice(0, 600) + '…' : s
+    // The card scrolls, so only cut what's really long.
+    return s.length > 8000 ? s.slice(0, 8000) + '…' : s
   } catch { return undefined }
 }

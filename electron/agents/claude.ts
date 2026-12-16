@@ -3,7 +3,7 @@
 // `can_use_tool` control requests because of --permission-prompt-tool stdio.
 import { randomUUID } from 'crypto'
 import { claudeAccount } from '../account'
-import { looksLikeAuthError, type ModelOption, type PermissionModeOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
+import { decodeAnswers, looksLikeAuthError, type ModelOption, type Question, type PermissionModeOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
 
 export const CLAUDE_MODES: PermissionModeOption[] = [
   { id: 'default', label: 'Ask', description: 'Asks before edits, commands and other risky actions.' },
@@ -163,7 +163,12 @@ export class ClaudeAdapter implements AgentAdapter {
     this.pending.delete(requestId)
     let response: Record<string, unknown>
     let label: string
-    if (optionId.startsWith('plan:')) {
+    const answers = decodeAnswers(optionId)
+    if (answers) {
+      // AskUserQuestion: the answers go back in the tool's input, keyed by question text.
+      response = { behavior: 'allow', updatedInput: { ...p.input, answers } }
+      label = Object.values(answers).join(' · ') || 'Answered'
+    } else if (optionId.startsWith('plan:')) {
       // Approving a plan: leave plan mode for the mode picked on the card.
       const mode = optionId.slice(5)
       response = { behavior: 'allow', updatedInput: p.input, updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] }
@@ -335,6 +340,19 @@ export class ClaudeAdapter implements AgentAdapter {
         })
         return
       }
+      if (req.tool_name === 'AskUserQuestion') {
+        const questions = parseQuestions(input.questions)
+        if (questions.length) {
+          this.io.emit({
+            type: 'permission',
+            requestId: msg.request_id,
+            title: questions.length > 1 ? 'Claude has some questions' : 'Claude has a question',
+            questions,
+            options: [{ id: 'deny', label: 'Skip', kind: 'deny' }],
+          })
+          return
+        }
+      }
       const options = [
         { id: 'allow', label: 'Allow', kind: 'allow' as const },
         ...(suggestions?.length ? [{ id: 'always', label: 'Always allow', kind: 'allow-always' as const }] : []),
@@ -374,6 +392,25 @@ function toModelOption(m: any): ModelOption {
     description: m.description ? String(m.description) : undefined,
     efforts: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String) : undefined,
   }
+}
+
+/** AskUserQuestion's input.questions, keeping only well-formed entries. */
+export function parseQuestions(raw: unknown): Question[] {
+  if (!Array.isArray(raw)) return []
+  const out: Question[] = []
+  for (const q of raw) {
+    if (!q || typeof q !== 'object' || typeof q.question !== 'string' || !q.question) continue
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .filter((o: any) => o && typeof o.label === 'string' && o.label)
+      .map((o: any) => ({ label: o.label, ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}) }))
+    out.push({
+      question: q.question,
+      ...(typeof q.header === 'string' && q.header ? { header: q.header } : {}),
+      options,
+      ...(q.multiSelect ? { multiSelect: true } : {}),
+    })
+  }
+  return out
 }
 
 function stripAnsi(s: string): string {
