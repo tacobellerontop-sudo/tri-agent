@@ -17,8 +17,10 @@ export class AcpAdapter implements AgentAdapter {
   private seq = 0
   private calls = new Map<number, Pending>()
   private sessionId: string | null = null
-  /** Prompts typed before the session was ready. */
+  /** Prompts typed before the session was ready, or while a prompt was running. */
   private queued: string[] = []
+  /** A session/prompt call is in flight. */
+  private running = false
   /** session/load replays history as updates; we already have it, so drop them. */
   private loading = false
   private permissions = new Map<string, number | string>()
@@ -77,7 +79,7 @@ export class AcpAdapter implements AgentAdapter {
         this.io.emit({ type: 'modes', modes: this.agentModeConfigId ? ACP_MODES : ACP_MODES.filter((m) => m.id !== 'plan'), current: this.mode })
       }
 
-      for (const text of this.queued.splice(0)) this.sendPrompt(text)
+      this.flushQueued()
     } catch (e: any) {
       const text = `opencode didn't start a session: ${e?.message ?? e}`
       this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
@@ -85,13 +87,25 @@ export class AcpAdapter implements AgentAdapter {
     }
   }
 
+  /**
+   * ACP has no way to add to a running prompt, so a message sent while one
+   * runs waits and goes out as soon as that turn ends (or is stopped).
+   */
   prompt(text: string) {
     this.io.emit({ type: 'busy', busy: true })
-    if (!this.sessionId) this.queued.push(text)
+    if (!this.sessionId || this.running) this.queued.push(text)
     else this.sendPrompt(text)
   }
 
+  /** Everything that waited goes out as one prompt. Returns false if nothing did. */
+  private flushQueued(): boolean {
+    if (!this.queued.length || !this.sessionId) return false
+    this.sendPrompt(this.queued.splice(0).join('\n\n'))
+    return true
+  }
+
   private sendPrompt(text: string) {
+    this.running = true
     this.call('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })
       .then((res) => {
         if (res?.stopReason === 'cancelled') this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
@@ -102,7 +116,10 @@ export class AcpAdapter implements AgentAdapter {
         const text = e?.message ?? String(e)
         this.io.emit({ type: 'notice', level: 'error', text, auth: e?.code === -32000 || looksLikeAuthError(text) })
       })
-      .finally(() => this.io.emit({ type: 'busy', busy: false }))
+      .finally(() => {
+        this.running = false
+        if (!this.flushQueued()) this.io.emit({ type: 'busy', busy: false })
+      })
   }
 
   setModel(model: string) {
