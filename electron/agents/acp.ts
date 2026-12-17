@@ -109,6 +109,7 @@ export class AcpAdapter implements AgentAdapter {
 
   private sendPrompt(text: string) {
     this.running = true
+    this.lastRetryError = null
     this.call('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })
       .then((res) => {
         if (res?.stopReason === 'cancelled') this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
@@ -216,6 +217,8 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private labels = new Map<string, string>()
+  /** The failure opencode last said it's retrying, so repeated attempts don't stack notices. */
+  private lastRetryError: string | null = null
 
   handle(msg: any) {
     if (!msg || typeof msg !== 'object') return
@@ -271,6 +274,29 @@ export class AcpAdapter implements AgentAdapter {
             ...(typeof u.used === 'number' && typeof u.size === 'number' ? { context: { used: u.used, max: u.size } } : {}),
             ...(cost !== undefined ? { costUsd: cost } : {}),
           },
+        })
+        return
+      }
+      case 'session_info_update': {
+        // opencode retries a failed model call on its own (rate limits, provider
+        // outages) and reports each scheduled retry here, and nowhere else. Without
+        // a notice the chat just shows the typing dots while it waits.
+        const meta = u._meta
+        if (!meta || typeof meta !== 'object' || !('opencode/retry' in meta)) return
+        const retry = meta['opencode/retry']
+        if (!retry) {
+          this.lastRetryError = null
+          return
+        }
+        const reason = String(retry.error?.message || retry.error?.type || 'the model call failed')
+        if (reason === this.lastRetryError) return // one notice per distinct failure, not per attempt
+        this.lastRetryError = reason
+        const at = Date.parse(retry.nextRetryAt)
+        const wait = Number.isFinite(at) ? Math.max(0, Math.round((at - Date.now()) / 1000)) : null
+        this.io.emit({
+          type: 'notice',
+          level: 'info',
+          text: `opencode is retrying: ${reason}${wait !== null ? ` (next try in ${wait}s)` : ''}. Press stop to give up.`,
         })
         return
       }
