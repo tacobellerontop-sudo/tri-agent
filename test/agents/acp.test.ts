@@ -143,6 +143,30 @@ describe('AcpAdapter models and usage', () => {
   })
 })
 
+describe('AcpAdapter retries', () => {
+  it("says when opencode is retrying a failed model call, once per failure", () => {
+    const h = harness(make)
+    const retry = (attempt: number, message: string) => h.feed({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 's', update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt, nextRetryAt: new Date(Date.now() + 10_000).toISOString(), error: { type: 'provider.rate-limit', message } } } } },
+    })
+    retry(1, 'Rate limit exceeded')
+    retry(2, 'Rate limit exceeded')
+    const notices = h.events.filter((e) => e.type === 'notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ level: 'info', text: expect.stringMatching(/^opencode is retrying: Rate limit exceeded \(next try in (9|10)s\)/) })
+    h.feed({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': null } } } })
+    retry(1, 'Rate limit exceeded')
+    expect(h.events.filter((e) => e.type === 'notice')).toHaveLength(2)
+  })
+
+  it('ignores session_info_update without retry info', () => {
+    const h = harness(make)
+    h.feed({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'session_info_update', title: 'x' } } })
+    expect(h.events).toEqual([])
+  })
+})
+
 describe('AcpAdapter permission modes', () => {
   const boot = async (mode?: string) => {
     const h = harness(make, { mode })
@@ -181,5 +205,15 @@ describe('AcpAdapter permission modes', () => {
     expect(h.writes.at(-1)).toMatchObject({ params: { configId: 'mode', value: 'build' } })
     reply(h, {}); await tick()
     expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'ask' })
+  })
+})
+
+describe('errorText', () => {
+  it('adds the failure details opencode puts in error data', async () => {
+    const { errorText } = await import('../../electron/agents/acp')
+    expect(errorText({ code: -32603, message: 'Internal error: OpenCode service failure', data: { service: 'session', errorName: 'provider.api', status: 503, retryAfterMs: 2500 } }))
+      .toBe('Internal error: OpenCode service failure (provider.api, HTTP 503, retry in 3s)')
+    expect(errorText({ message: 'Internal error', data: { message: 'boom' } })).toBe('Internal error: boom')
+    expect(errorText({ message: 'Internal error' })).toBe('Internal error')
   })
 })

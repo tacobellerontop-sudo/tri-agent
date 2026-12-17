@@ -109,6 +109,7 @@ export class AcpAdapter implements AgentAdapter {
 
   private sendPrompt(text: string) {
     this.running = true
+    this.lastRetryError = null
     this.call('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })
       .then((res) => {
         if (res?.stopReason === 'cancelled') this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
@@ -216,6 +217,8 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private labels = new Map<string, string>()
+  /** The failure opencode last said it's retrying, so repeated attempts don't stack notices. */
+  private lastRetryError: string | null = null
 
   handle(msg: any) {
     if (!msg || typeof msg !== 'object') return
@@ -271,6 +274,29 @@ export class AcpAdapter implements AgentAdapter {
             ...(typeof u.used === 'number' && typeof u.size === 'number' ? { context: { used: u.used, max: u.size } } : {}),
             ...(cost !== undefined ? { costUsd: cost } : {}),
           },
+        })
+        return
+      }
+      case 'session_info_update': {
+        // opencode retries a failed model call on its own (rate limits, provider
+        // outages) and reports each scheduled retry here, and nowhere else. Without
+        // a notice the chat just shows the typing dots while it waits.
+        const meta = u._meta
+        if (!meta || typeof meta !== 'object' || !('opencode/retry' in meta)) return
+        const retry = meta['opencode/retry']
+        if (!retry) {
+          this.lastRetryError = null
+          return
+        }
+        const reason = String(retry.error?.message || retry.error?.type || 'the model call failed')
+        if (reason === this.lastRetryError) return // one notice per distinct failure, not per attempt
+        this.lastRetryError = reason
+        const at = Date.parse(retry.nextRetryAt)
+        const wait = Number.isFinite(at) ? Math.max(0, Math.round((at - Date.now()) / 1000)) : null
+        this.io.emit({
+          type: 'notice',
+          level: 'info',
+          text: `opencode is retrying: ${reason}${wait !== null ? ` (next try in ${wait}s)` : ''}. Press stop to give up.`,
         })
         return
       }
@@ -355,11 +381,20 @@ function unifiedish(oldText: string, newText: string): string {
   return [...a.filter((l) => !inB.has(l)).map((l) => '- ' + l), ...b.filter((l) => !inA.has(l)).map((l) => '+ ' + l)].join('\n')
 }
 
-function errorText(err: any): string {
+export function errorText(err: any): string {
   const base = String(err?.message ?? 'error')
   const data = err?.data
-  if (data && typeof data === 'object' && typeof data.message === 'string' && !base.includes(data.message)) return `${base}: ${data.message}`
-  return base
+  if (!data || typeof data !== 'object') return base
+  let text = typeof data.message === 'string' && !base.includes(data.message) ? `${base}: ${data.message}` : base
+  // opencode's "service failure" errors carry what failed in data: the error
+  // type, the provider's HTTP status and a retry hint. Show them, so a bare
+  // "Internal error" says whether it was the provider, a rate limit, etc.
+  const details: string[] = []
+  if (typeof data.errorName === 'string' && data.errorName) details.push(data.errorName)
+  if (typeof data.status === 'number') details.push(`HTTP ${data.status}`)
+  if (typeof data.retryAfterMs === 'number' && data.retryAfterMs > 0) details.push(`retry in ${Math.ceil(data.retryAfterMs / 1000)}s`)
+  if (details.length) text += ` (${details.join(', ')})`
+  return text
 }
 
 /** Select options may be flat or grouped ({ group, name, options }). */
