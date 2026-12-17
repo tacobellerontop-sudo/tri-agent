@@ -1,7 +1,13 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import { join } from 'path'
 import { isAgentId } from './agent-args'
-import { ChatSession } from './chat-session'
+import { ChatSession, setAccountExtras } from './chat-session'
+import { setAgentEnvHook } from './agents/runner'
+import {
+  agentKeyEnv, agentKeyLabels, apiKeysView, configureApiKeys, fetchEndpointModels, removeApiKey, removeEndpoint,
+  saveApiKey, saveEndpoint, setUseForClaude, type EndpointInput,
+} from './api-keys'
+import { providerDef } from '../shared/providers'
 import { HistoryStore } from './history'
 import { LOGIN_HINT, openLoginConsole } from './login'
 import type { ChatEvent } from '../shared/chat'
@@ -266,6 +272,33 @@ function setupIpc() {
   ipcMain.handle('git-sign-out', () => gitSignOut())
   ipcMain.handle('git-new-token-page', () => shell.openExternal(NEW_TOKEN_URL))
 
+  // ── API keys and custom endpoints (kept inside tri-agent) ──
+  // Same as git: a running chat keeps the env it started with.
+  const keysResult = async (fn: () => unknown) => {
+    try {
+      return { ok: true, view: await fn() }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), view: apiKeysView() }
+    }
+  }
+  ipcMain.handle('keys-view',          () => apiKeysView())
+  ipcMain.handle('keys-save',          (_e, provider: string, key: string, useForClaude?: boolean) => keysResult(() => saveApiKey(String(provider), String(key ?? ''), !!useForClaude)))
+  ipcMain.handle('keys-remove',        (_e, provider: string) => keysResult(() => removeApiKey(String(provider))))
+  ipcMain.handle('keys-claude',        (_e, on: boolean) => keysResult(() => setUseForClaude(!!on)))
+  ipcMain.handle('keys-save-endpoint', (_e, input: EndpointInput) => keysResult(() => saveEndpoint(input)))
+  ipcMain.handle('keys-remove-endpoint', (_e, id: string) => keysResult(() => removeEndpoint(String(id))))
+  ipcMain.handle('keys-fetch-models',  async (_e, baseUrl: string, key?: string, id?: string) => {
+    try {
+      return { ok: true, models: await fetchEndpointModels(String(baseUrl ?? ''), key ? String(key) : undefined, id ? String(id) : undefined) }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.handle('keys-open-page', (_e, provider: string) => {
+    const url = providerDef(String(provider))?.keyUrl
+    if (url) return shell.openExternal(url)
+  })
+
   // ── Updates ────────────────────────────────────────
   ipcMain.handle('update-status', () => updateStatus())
   ipcMain.handle('update-check',  () => checkNow())
@@ -282,6 +315,9 @@ app.whenReady().then(() => {
   configureDeps(defaultDepsDir(app.getPath('userData')))
   configureGitAccount(app.getPath('userData'))
   setExtraAgentEnv(gitAccountEnv)
+  configureApiKeys(app.getPath('userData'))
+  setAgentEnvHook(agentKeyEnv)
+  setAccountExtras(agentKeyLabels)
   history = new HistoryStore(join(app.getPath('userData'), 'history'), () => {
     if (win && !win.isDestroyed()) win.webContents.send('history-changed')
   })

@@ -1,6 +1,7 @@
 import type { ChatEvent, Conversation, ConversationMeta, ModelOption, PermissionModeOption, UsageInfo } from '../../shared/chat'
 import type { DepsReport, SourcePref } from '../../shared/deps'
 import type { UpdateStatus } from '../../shared/update'
+import type { KeysView } from '../../shared/providers'
 
 declare global {
 
@@ -98,6 +99,22 @@ interface ElectronAPI {
   gitSignIn:       (token: string) => Promise<{ ok: boolean; error?: string; account?: GitIdentity }>
   gitSignOut:      () => Promise<void>
   gitNewTokenPage: () => Promise<void>
+
+  // API keys and custom endpoints
+  keysView:           () => Promise<KeysView>
+  keysSave:           (provider: string, key: string, useForClaude?: boolean) => Promise<KeysResult>
+  keysRemove:         (provider: string) => Promise<KeysResult>
+  keysSetClaude:      (on: boolean) => Promise<KeysResult>
+  keysSaveEndpoint:   (input: { id?: string; name: string; baseUrl: string; key?: string | null; models: string[] }) => Promise<KeysResult>
+  keysRemoveEndpoint: (id: string) => Promise<KeysResult>
+  keysFetchModels:    (baseUrl: string, key?: string, id?: string) => Promise<{ ok: boolean; models?: string[]; error?: string }>
+  keysOpenPage:       (provider: string) => Promise<void>
+}
+
+interface KeysResult {
+  ok: boolean
+  error?: string
+  view: KeysView
 }
 
 interface Window {

@@ -20,6 +20,10 @@ export class PiAdapter implements AgentAdapter {
   private steers = new Map<string, string>()
   /** Steering pi refused (an older pi): sent as one prompt once the run ends. */
   private followUps: string[] = []
+  /** The running prompt has shown something (text, thinking, a tool or a notice). */
+  private turnShowedSomething = false
+  /** This pi sends agent_settled, so agent_end no longer ends a prompt. */
+  private sawSettled = false
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -27,8 +31,9 @@ export class PiAdapter implements AgentAdapter {
     const a = ['--mode', 'rpc']
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
     if (this.opts.effort) a.push('--thinking', this.opts.effort)
-    // Session instructions are injected as the first prompt (see ChatSession) because
-    // pi RPC mode has no dedicated system-prompt flag.
+    // Session instructions go in a file (pi reads a path's contents), which
+    // keeps newlines and quotes out of the Windows command line.
+    if (this.opts.systemPromptFile) a.push('--append-system-prompt', this.opts.systemPromptFile)
     if (this.opts.resume) a.push('--session', this.opts.resume)
     return a
   }
@@ -70,6 +75,7 @@ export class PiAdapter implements AgentAdapter {
       return
     }
     this.setBusy(true)
+    this.turnShowedSomething = false
     this.command({ type: 'prompt', message: text })
   }
 
@@ -77,6 +83,25 @@ export class PiAdapter implements AgentAdapter {
     if (busy === this.busy) return
     this.busy = busy
     this.io.emit({ type: 'busy', busy })
+  }
+
+  /** pi is done with the prompt and won't continue on its own. */
+  private finishRun(aborted: boolean) {
+    if (this.busy) {
+      if (!aborted && !this.turnShowedSomething) {
+        // The model sent back nothing at all. Without this the chat just goes idle.
+        this.notice('info', 'pi finished without a reply: the model sent back nothing. Try again, or pick another model.')
+      }
+      this.setBusy(false)
+      this.flushFollowUps()
+    }
+    this.command({ type: 'get_state' })
+    this.command({ type: 'get_session_stats' })
+  }
+
+  private notice(level: 'info' | 'error', text: string) {
+    this.turnShowedSomething = true
+    this.io.emit({ type: 'notice', level, text, ...(level === 'error' ? { auth: looksLikeAuthError(text) } : {}) })
   }
 
   interrupt() {
@@ -119,9 +144,12 @@ export class PiAdapter implements AgentAdapter {
           return
         }
         if (msg.success === false) {
-          const text = String(msg.error ?? `pi rejected ${msg.command}`)
-          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+          this.notice('error', String(msg.error ?? `pi rejected ${msg.command}`))
           if (msg.command === 'prompt') this.setBusy(false)
+        } else if (msg.command === 'prompt' && msg.data?.disposition === 'handled') {
+          // An extension command consumed it: no run starts, so nothing will end one.
+          this.turnShowedSomething = true
+          this.setBusy(false)
         } else if (msg.command === 'get_state') {
           const id = msg.data?.sessionFile || msg.data?.sessionId
           if (id) this.io.emit({ type: 'session', sessionId: String(id) })
@@ -156,10 +184,14 @@ export class PiAdapter implements AgentAdapter {
         this.setBusy(true)
         return
       case 'agent_end':
-        this.setBusy(false)
-        this.flushFollowUps()
-        this.command({ type: 'get_state' })
-        this.command({ type: 'get_session_stats' })
+        // pi retries a failed model call as a new run: stay busy through it.
+        // Newer pi also sends agent_settled once it won't continue on its own;
+        // older pi only has agent_end.
+        if (!msg.willRetry && !this.sawSettled) this.finishRun(false)
+        return
+      case 'agent_settled':
+        this.sawSettled = true
+        this.finishRun(!!msg.aborted)
         return
       case 'message_update':
         return this.onDelta(msg.assistantMessageEvent)
@@ -167,14 +199,14 @@ export class PiAdapter implements AgentAdapter {
         const m = msg.message
         if (m?.role !== 'assistant') return
         if (m.stopReason === 'error') {
-          const text = String(m.errorMessage || 'pi hit an error')
-          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
+          this.notice('error', String(m.errorMessage || 'pi hit an error'))
         } else if (m.stopReason === 'aborted') {
-          this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
+          this.notice('info', 'Stopped.')
         }
         return
       }
       case 'tool_execution_start':
+        this.turnShowedSomething = true
         this.io.emit({ type: 'tool', toolId: msg.toolCallId, name: msg.toolName, input: msg.args, status: 'running' })
         return
       case 'tool_execution_update':
@@ -188,11 +220,18 @@ export class PiAdapter implements AgentAdapter {
           output: contentToText(msg.result?.content),
         })
         return
+      case 'auto_retry_start': {
+        // pi retries failed model calls (overload, rate limits, dropped streams) on its own.
+        const of = msg.maxAttempts ? ` of ${msg.maxAttempts}` : ''
+        const wait = typeof msg.delayMs === 'number' ? ` in ${Math.round(msg.delayMs / 1000)}s` : ''
+        this.notice('info', `pi is retrying (attempt ${msg.attempt ?? '?'}${of}${wait}): ${String(msg.errorMessage || 'the model call failed')}. Press stop to give up.`)
+        return
+      }
       case 'auto_retry_end':
-        if (msg.success === false && msg.finalError) {
-          const text = String(msg.finalError)
-          this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
-        }
+        if (msg.success === false && msg.finalError) this.notice('error', `pi gave up: ${String(msg.finalError)}`)
+        return
+      case 'extension_error':
+        this.notice('error', `A pi extension failed${msg.extensionPath ? ` (${msg.extensionPath})` : ''}: ${String(msg.error ?? 'unknown error')}`)
         return
       case 'extension_ui_request':
         return this.onDialog(msg)
@@ -204,10 +243,12 @@ export class PiAdapter implements AgentAdapter {
       case 'text_start': this.newText = true; return
       case 'thinking_start': this.newThinking = true; return
       case 'text_delta':
+        if (ev.delta) this.turnShowedSomething = true
         this.io.emit({ type: 'text', text: ev.delta ?? '', newBlock: this.newText })
         this.newText = false
         return
       case 'thinking_delta':
+        if (ev.delta) this.turnShowedSomething = true
         this.io.emit({ type: 'thinking', text: ev.delta ?? '', newBlock: this.newThinking })
         this.newThinking = false
         return
@@ -215,6 +256,7 @@ export class PiAdapter implements AgentAdapter {
   }
 
   private onDialog(msg: any) {
+    this.turnShowedSomething = true
     const id = String(msg.id)
     if (msg.method === 'select' && Array.isArray(msg.options)) {
       this.dialogs.set(id, 'select')
@@ -270,6 +312,21 @@ export class PiAdapter implements AgentAdapter {
 }
 
 const PI_THINKING = ['off', 'minimal', 'low', 'medium', 'high']
+/** Only offered when the model maps them to a provider value. */
+const PI_THINKING_EXTRA = ['xhigh', 'max']
+
+/**
+ * Thinking levels a pi model takes. A model's thinkingLevelMap hides a level
+ * with null and opts in to xhigh/max with a string.
+ */
+export function piThinkingLevels(m: any): string[] | undefined {
+  if (!m?.reasoning) return undefined
+  const map = m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object' ? m.thinkingLevelMap : {}
+  return [
+    ...PI_THINKING.filter((l) => map[l] !== null),
+    ...PI_THINKING_EXTRA.filter((l) => typeof map[l] === 'string'),
+  ]
+}
 
 function piModel(m: any): ModelOption {
   return {
@@ -277,6 +334,6 @@ function piModel(m: any): ModelOption {
     label: String(m.name || m.id),
     group: String(m.provider),
     contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
-    efforts: m.reasoning ? PI_THINKING : undefined,
+    efforts: piThinkingLevels(m),
   }
 }

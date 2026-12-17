@@ -26,20 +26,21 @@ const AUTH_FILES: Partial<Record<AgentId, string[]>> = {
   pi: ['.pi', 'agent', 'auth.json'],
 }
 
-/** Providers with stored credentials, from an auth.json keyed by provider id. */
-export function localAccount(agent: AgentId, home: string): AccountLabel {
+/**
+ * Providers with stored credentials, from an auth.json keyed by provider id,
+ * plus `extra`: providers tri-agent gives the agent a key or endpoint for.
+ */
+export function localAccount(agent: AgentId, home: string, extra: string[] = []): AccountLabel {
   const rel = AUTH_FILES[agent]
   if (!rel) return { label: null }
-  let data: Record<string, any>
+  let data: Record<string, any> = {}
   try {
     data = JSON.parse(fs.readFileSync(path.join(home, ...rel), 'utf8'))
-  } catch {
-    return { label: null }
-  }
-  if (!data || typeof data !== 'object') return { label: null }
+  } catch {}
+  if (!data || typeof data !== 'object') data = {}
   const entries = Object.entries(data).filter(([, v]) => v && typeof v === 'object')
-  if (!entries.length) return { label: null }
-  const names = entries.map(([id, v]) => `${providerName(id)}${v.type === 'oauth' ? ' (subscription)' : ''}`)
+  const names = [...entries.map(([id, v]) => `${providerName(id)}${v.type === 'oauth' ? ' (subscription)' : ''}`), ...extra]
+  if (!names.length) return { label: null }
   return {
     label: names.length === 1 ? names[0] : `${names[0].replace(' (subscription)', '')} +${names.length - 1}`,
     detail: `Signed in to ${names.join(', ')}`,

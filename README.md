@@ -7,11 +7,16 @@ permission prompts, and a sidebar with your past conversations.
 
 Supported agents:
 
-| Agent    | npm package                     | Command    |
-| -------- | ------------------------------- | ---------- |
-| claude   | `@anthropic-ai/claude-code`     | `claude`   |
-| opencode | `opencode-ai`                   | `opencode` |
-| pi       | `@mariozechner/pi-coding-agent` | `pi`       |
+| Agent    | npm package                       | Command    |
+| -------- | --------------------------------- | ---------- |
+| claude   | `@anthropic-ai/claude-code`       | `claude`   |
+| opencode | `opencode-ai`                     | `opencode` |
+| pi       | `@earendil-works/pi-coding-agent` | `pi`       |
+
+pi used to ship as `@mariozechner/pi-coding-agent`, which is deprecated and
+stopped at 0.73. If the `pi` tri-agent finds is that old package, the
+launcher says so and offers **update**, which installs the new package into
+tri-agent's folder (removing the old one there first).
 
 tri-agent uses agents you already have, and can install private copies of
 the ones you don't. See [Dependencies](#dependencies).
@@ -74,6 +79,30 @@ Other hosts keep using your normal git credentials. Signing out deletes the
 file, and uninstalling removes it with the rest of tri-agent's data. Chats
 that are already running keep the sign-in they started with.
 
+### API keys and custom endpoints
+
+Under **tools → api keys** you can give opencode and pi a provider API key
+(Anthropic, OpenAI, Google Gemini, OpenRouter, OpenCode Zen, DeepSeek, xAI,
+Groq, Mistral) instead of signing in through their own login, and add
+**custom endpoints**: any OpenAI-compatible API, such as a gateway, LM Studio
+(`http://localhost:1234/v1`), Ollama (`http://localhost:11434/v1`) or vLLM.
+"fetch models" asks the endpoint for its model list (`GET <base>/models`).
+
+Keys are stored in `%APPDATA%\tri-agent\keys\keys.json`, encrypted with
+Windows DPAPI via `safeStorage`, and only reach an agent through its
+environment when a chat starts:
+
+- Provider keys use each CLI's own variable (`OPENROUTER_API_KEY`,
+  `GEMINI_API_KEY` for pi and `GOOGLE_GENERATIVE_AI_API_KEY` for opencode,
+  and so on). The Anthropic key goes to Claude Code only if you tick
+  "use for claude too", since that bills the API instead of your subscription.
+- A custom endpoint becomes a provider (`<id>/<model>` in the model picker):
+  for opencode through `OPENCODE_CONFIG_CONTENT`, for pi in `models.json` in
+  pi's sandboxed home. Both refer to the key as an environment variable
+  (`TRIAGENT_KEY_<ID>`), so the key itself is never written to their files.
+
+Chats that are already running keep the keys they started with.
+
 ### Uninstalling
 
 The uninstaller removes `%LOCALAPPDATA%\tri-agent\deps` and
@@ -132,6 +161,22 @@ turns that into one common set of chat events:
 | opencode | `opencode acp` (Agent Client Protocol, JSON-RPC)                                       | `session/request_permission`             | `session/load`    |
 | pi       | `pi --mode rpc`                                                                        | none (pi has no permission system); extension dialogs become cards | `--session <file>` |
 
+Making sure a turn never just hangs or ends with nothing shown:
+
+- **opencode**: ACP sends nothing while opencode waits to retry a failed
+  model call (rate limits, provider outages, dropped streams), and it keeps
+  retrying with growing delays. So tri-agent starts it as
+  `opencode acp --port <free port>` with a random `OPENCODE_SERVER_PASSWORD`,
+  follows that local server's `/event` stream, and turns `session.status`
+  retries into "opencode is retrying: …" notices.
+- **pi**: a prompt ends on `agent_settled` (pi's "won't continue on its
+  own"), so retries keep the chat busy, and each `auto_retry_start` shows a
+  notice. Session instructions go in through `--append-system-prompt` with a
+  file, not in the first message.
+- **all agents**: a reply with nothing in it says so, and if an agent sends
+  nothing for 2 minutes mid-turn (and isn't waiting on you), the chat says
+  the model call may be stuck and that stop gives up.
+
 ## Conversation history
 
 Every chat is saved to `<userData>/history/<id>.json` (the transcript plus the
@@ -185,6 +230,9 @@ npm install
 npm run dev        # Vite dev server + Electron with hot reload
 npm run typecheck  # renderer and main-process TypeScript
 npm test           # unit tests (vitest)
+# end to end with the real opencode and pi CLIs and a fake OpenAI-compatible
+# endpoint (point it at a folder with both executables):
+TRI_E2E_AGENTS_BIN=/path/to/node_modules/.bin npx vitest run test/e2e
 npm run build      # typecheck, bundle, and package with electron-builder
 ```
 
@@ -200,6 +248,7 @@ build/
 shared/
   chat.ts          chat event/item types and the transcript reducer (main + renderer)
   deps.ts          dependency report types (main + renderer)
+  providers.ts     API key providers, env vars and endpoint configs per agent
 electron/
   main.ts          window, IPC handlers
   preload.ts       window.electronAPI bridge (contextIsolation on)
@@ -215,6 +264,8 @@ electron/
   probe.ts         PATH lookups and version probes
   git-env.ts       env that signs an agent's git/gh in to GitHub (unit tested with real git)
   git-account.ts   GitHub token check and encrypted storage
+  api-keys.ts      provider API keys and custom endpoints, encrypted storage
+  pi-models.ts     keeps custom endpoints in pi's models.json
   installer.ts     installs a CLI into tri-agent's folder, sandbox env
 src/
   App.tsx          launcher ↔ chat screens

@@ -50,6 +50,18 @@ export function npmInstallArgs(pkg: string, dir: string): string[] {
   ]
 }
 
+/** npm command line that removes `pkgs` from tri-agent's own folder. */
+export function npmUninstallArgs(pkgs: string[], dir: string): string[] {
+  return ['uninstall', '--global', '--prefix', appNpmPrefix(dir), '--cache', appNpmCache(dir), '--no-fund', '--no-audit', ...pkgs]
+}
+
+/** Legacy packages of an agent that are installed in tri-agent's npm prefix. */
+export function installedLegacyPackages(agentId: AgentId, dir: string, windows = isWindows): string[] {
+  const prefix = appNpmPrefix(dir)
+  const modules = windows ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules')
+  return (AGENT_PACKAGES[agentId].legacy ?? []).filter((pkg) => fs.existsSync(path.join(modules, ...pkg.split('/'))))
+}
+
 /** Copy of env with `dirs` put first on PATH (whatever case the PATH key has). */
 export function withPathFirst(env: NodeJS.ProcessEnv, dirs: string[]): NodeJS.ProcessEnv {
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
@@ -99,19 +111,27 @@ export function installAgent(
     const te = toolEnv(await toolStatuses(), dir)
     const env = withPathFirst({ ...process.env, ...te.env, npm_config_update_notifier: 'false' }, [path.dirname(node), ...te.pathDirs])
     const ctx: InstallCtx = { dir, log, signal }
-    const args = npmInstallArgs(pkg, dir)
 
     // Run npm through the chosen node directly, so the install doesn't depend
     // on which npm (if any) is first on PATH. npm-cli.js ships beside node in
     // both the official installer and the zip.
     const npmCli = npmCliFor(node)
-    if (fs.existsSync(npmCli)) return runLogged(ctx, node, [npmCli, ...args], { env })
-    // Some Node setups (e.g. Volta shims) keep npm elsewhere. Since Node
-    // 20.12.2 (CVE-2024-27980) a .cmd needs shell: true; the args are our
-    // own constants and paths under the app's folder.
-    return runLogged(ctx, isWindows ? 'npm.cmd' : 'npm', args.map((a) => (isWindows && /\s/.test(a) ? `"${a}"` : a)), {
-      env, shell: isWindows,
-    })
+    const npm = (args: string[]) => fs.existsSync(npmCli)
+      ? runLogged(ctx, node, [npmCli, ...args], { env })
+      // Some Node setups (e.g. Volta shims) keep npm elsewhere. Since Node
+      // 20.12.2 (CVE-2024-27980) a .cmd needs shell: true; the args are our
+      // own constants and paths under the app's folder.
+      : runLogged(ctx, isWindows ? 'npm.cmd' : 'npm', args.map((a) => (isWindows && /\s/.test(a) ? `"${a}"` : a)), {
+        env, shell: isWindows,
+      })
+
+    // An old package that owns the same command would make npm refuse (EEXIST).
+    const legacy = installedLegacyPackages(agentId, dir)
+    if (legacy.length) {
+      log(`removing the old ${legacy.join(', ')} first\n`)
+      await npm(npmUninstallArgs(legacy, dir))
+    }
+    return npm(npmInstallArgs(pkg, dir))
   }, onData, onDone)
 }
 

@@ -19,6 +19,15 @@ export interface AdapterOptions {
   cwd: string
   /** Extra instructions for this session (preset + custom). */
   systemPrompt?: string
+  /** The same instructions written to a file, for CLIs that take a path (pi). */
+  systemPromptFile?: string
+  /**
+   * opencode: port and password for the HTTP server `opencode acp` runs
+   * beside the ACP connection. Its event stream reports retries and errors
+   * that ACP doesn't.
+   */
+  serverPort?: number
+  serverPassword?: string
   /** The agent's own session id (pi: session file) to resume, if any. */
   resume?: string
 }
@@ -40,6 +49,8 @@ export interface AgentAdapter {
   setEffort(effort: string): void
   /** Switch permission mode (live, no restart). */
   setMode(mode: string): void
+  /** opencode: one event from its server's /event stream. */
+  serverEvent?(ev: any): void
 }
 
 export type AdapterFactory = (opts: AdapterOptions, io: AdapterIO) => AgentAdapter

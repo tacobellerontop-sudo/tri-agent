@@ -1,11 +1,18 @@
 // One open conversation: its transcript, the agent process behind it, and
 // saving to history as it changes.
+import type { AgentId } from '../shared/chat'
 import { STEERING, applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
 import { resolveSystemPrompt } from '../shared/prompts'
 import { AgentRunner } from './agents/runner'
 import { localAccount, type AccountLabel } from './account'
 import { buildSandboxEnv } from './installer'
 import type { HistoryStore } from './history'
+
+// Providers tri-agent gives an agent keys for (set by main; Electron-free here).
+let accountExtras: (agent: AgentId) => string[] = () => []
+export function setAccountExtras(fn: (agent: AgentId) => string[]) {
+  accountExtras = fn
+}
 
 export class ChatSession {
   private runner: AgentRunner | null = null
@@ -19,8 +26,6 @@ export class ChatSession {
   private usage: UsageInfo = {}
   private modes: PermissionModeOption[] = []
   private account: AccountLabel = { label: null }
-  /** For fresh sessions, prefix the first prompt with session instructions as a cross-agent fallback. */
-  private pendingPromptPrefix: string | null = null
 
   constructor(
     public conv: Conversation,
@@ -39,11 +44,8 @@ export class ChatSession {
   async start() {
     this.runner?.stop()
     const systemPrompt = resolveSystemPrompt(this.conv.meta.promptPreset, this.conv.meta.systemPrompt)
-    // Claude gets --append-system-prompt; opencode gets ACP _meta.systemPrompt.
-    // For pi (and as a fallback), prepend instructions to the first prompt of a fresh session.
-    this.pendingPromptPrefix = systemPrompt && !this.conv.meta.nativeSessionId && (this.conv.meta.agent === 'pi')
-      ? `[Session instructions]\n${systemPrompt}\n\n[User message]\n`
-      : null
+    // Claude and pi get --append-system-prompt (pi reads it from a file);
+    // opencode gets ACP _meta.systemPrompt.
     const runner = new AgentRunner(
       {
         agent: this.conv.meta.agent,
@@ -80,12 +82,7 @@ export class ChatSession {
         return
       }
     }
-    let toSend = t
-    if (this.pendingPromptPrefix) {
-      toSend = this.pendingPromptPrefix + t
-      this.pendingPromptPrefix = null
-    }
-    this.runner?.prompt(toSend)
+    this.runner?.prompt(t)
   }
 
   interrupt() {
@@ -102,7 +99,7 @@ export class ChatSession {
     if (agent === 'claude') return
     let home = ''
     try { home = buildSandboxEnv(agent, this.userData).HOME ?? '' } catch { return }
-    const acct = localAccount(agent, home)
+    const acct = localAccount(agent, home, accountExtras(agent))
     if (acct.label !== this.account.label || acct.detail !== this.account.detail) this.onEvent({ type: 'account', ...acct })
   }
 

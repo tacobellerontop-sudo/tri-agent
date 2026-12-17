@@ -235,3 +235,41 @@ describe('errorText', () => {
     expect(errorText({ message: 'Internal error' })).toBe('Internal error')
   })
 })
+
+describe('AcpAdapter server events (opencode acp --port)', () => {
+  /** Start a session and send a prompt, so a turn is running. */
+  async function running(opts: any = {}) {
+    const h = harness(make, { serverPort: 4100, ...opts })
+    h.adapter.start()
+    reply(h, { protocolVersion: 1 }); await tick()
+    reply(h, { sessionId: 'ses_1' }); await tick()
+    h.adapter.prompt('hi')
+    return h
+  }
+  const status = (status: any, sessionID = 'ses_1') => ({ type: 'session.status', properties: { sessionID, status } })
+
+  it('starts the server on the given port', () => {
+    expect(harness(make, { serverPort: 4100 }).adapter.args()).toEqual(['acp', '--port', '4100'])
+    expect(harness(make).adapter.args()).toEqual(['acp'])
+  })
+
+  it('says when opencode is retrying, once per failure and again as attempts pile up', async () => {
+    const h = await running()
+    const next = Date.now() + 4000
+    for (const attempt of [1, 2, 3, 4, 5]) h.adapter.serverEvent!(status({ type: 'retry', attempt, message: 'upstream exploded', next }))
+    const notices = h.events.filter((e) => e.type === 'notice') as any[]
+    expect(notices).toHaveLength(2)
+    expect(notices[0].text).toMatch(/^opencode is retrying: upstream exploded \(next try in [34]s\)\. Press stop/)
+    expect(notices[1].text).toMatch(/^opencode is retrying \(attempt 5\): upstream exploded/)
+  })
+
+  it("ignores other sessions' events and events between turns", async () => {
+    const h = await running()
+    h.adapter.serverEvent!(status({ type: 'retry', attempt: 1, message: 'x', next: Date.now() }, 'ses_other'))
+    h.adapter.serverEvent!({ type: 'server.heartbeat', properties: {} })
+    expect(h.events.filter((e) => e.type === 'notice')).toEqual([])
+    const idle = harness(make)
+    idle.adapter.serverEvent!(status({ type: 'retry', attempt: 1, message: 'x', next: Date.now() }))
+    expect(idle.events).toEqual([])
+  })
+})
