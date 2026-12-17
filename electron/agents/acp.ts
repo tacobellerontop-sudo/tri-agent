@@ -64,7 +64,10 @@ export class AcpAdapter implements AgentAdapter {
         }
       }
       if (!this.sessionId) {
-        res = await this.call('session/new', { cwd: this.opts.cwd, mcpServers: [] })
+        const params: Record<string, unknown> = { cwd: this.opts.cwd, mcpServers: [] }
+        // ACP supports system instructions at session creation (_meta.systemPrompt).
+        if (this.opts.systemPrompt?.trim()) params._meta = { systemPrompt: this.opts.systemPrompt.trim() }
+        res = await this.call('session/new', params)
         this.sessionId = String(res.sessionId)
       }
       this.io.emit({ type: 'session', sessionId: this.sessionId })

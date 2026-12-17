@@ -191,6 +191,10 @@ export interface ConversationMeta {
   effort?: string
   /** Permission mode picked in the chat, if any. */
   permissionMode?: string
+  /** Selected instruction preset id, if any. */
+  promptPreset?: string
+  /** Custom instructions appended to the preset for this chat. */
+  systemPrompt?: string
   /** The agent CLI's own session id (or pi session file), used to resume. */
   nativeSessionId?: string
   createdAt: number

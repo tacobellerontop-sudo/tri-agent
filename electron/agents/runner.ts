@@ -24,6 +24,7 @@ export interface RunnerConfig {
   model: string
   effort?: string
   mode?: string
+  systemPrompt?: string
   folder: string
   userData: string
   resume?: string
@@ -64,7 +65,7 @@ export class AgentRunner {
 
     const cwd = this.cfg.folder || process.env.USERPROFILE || process.env.HOME || '.'
     const adapter = ADAPTERS[this.cfg.agent](
-      { model: this.cfg.model, effort: this.cfg.effort, mode: this.cfg.mode, cwd, resume: this.cfg.resume },
+      { model: this.cfg.model, effort: this.cfg.effort, mode: this.cfg.mode, systemPrompt: this.cfg.systemPrompt, cwd, resume: this.cfg.resume },
       {
         write: (msg) => this.write(msg),
         emit: (ev) => { if (!this.stopped) this.onEvent(ev) },

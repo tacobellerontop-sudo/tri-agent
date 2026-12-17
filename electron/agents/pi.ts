@@ -27,6 +27,8 @@ export class PiAdapter implements AgentAdapter {
     const a = ['--mode', 'rpc']
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
     if (this.opts.effort) a.push('--thinking', this.opts.effort)
+    // Session instructions are injected as the first prompt (see ChatSession) because
+    // pi RPC mode has no dedicated system-prompt flag.
     if (this.opts.resume) a.push('--session', this.opts.resume)
     return a
   }

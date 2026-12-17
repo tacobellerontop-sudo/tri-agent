@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   collapseWindow: () => ipcRenderer.invoke('collapse-window'),
 
   // Chat
-  chatNew:       (cfg: { agent: string; model: string; folder: string }) => ipcRenderer.invoke('chat-new', cfg),
+  chatNew:       (cfg: { agent: string; model: string; folder: string; promptPreset?: string; systemPrompt?: string }) => ipcRenderer.invoke('chat-new', cfg),
   openOnline:    (agent: string)                    => ipcRenderer.invoke('open-online', agent),
   chatOpen:      (id: string)                       => ipcRenderer.invoke('chat-open', id),
   chatSend:      (text: string)                     => ipcRenderer.invoke('chat-send', text),

@@ -17,6 +17,8 @@ export interface AdapterOptions {
   /** Permission mode to start in, if one was picked. */
   mode?: string
   cwd: string
+  /** Extra instructions for this session (preset + custom). */
+  systemPrompt?: string
   /** The agent's own session id (pi: session file) to resume, if any. */
   resume?: string
 }

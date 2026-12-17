@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { STEERING, applyEvent, encodeAnswers, mergeUsage, type ChatItem, type Question, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
 import { renderMarkdown } from '../lib/markdown'
+import { BUILTIN_PROMPTS } from '../../shared/prompts'
 import ToolCard from './ToolCard'
 import ModelPicker from './ModelPicker'
 import UsageMeter from './UsageMeter'
@@ -29,6 +30,8 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   const [modes, setModes] = useState<PermissionModeOption[]>([])
   const [mode, setMode] = useState(meta.permissionMode)
   const [account, setAccount] = useState<{ label: string | null; detail?: string }>({ label: null })
+  const [promptPreset, setPromptPreset] = useState(meta.promptPreset)
+  const [systemPrompt, setSystemPrompt] = useState(meta.systemPrompt)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -65,6 +68,8 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
       if (st.modes.length) setModes(st.modes)
       if (st.mode) setMode(st.mode)
       if (st.account?.label) setAccount(st.account)
+      if (st.promptPreset) setPromptPreset(st.promptPreset)
+      if (st.systemPrompt) setSystemPrompt(st.systemPrompt)
       setTitle(st.title)
     })
     return unsub
@@ -132,6 +137,11 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   const last = items[items.length - 1]
   const showTyping = busy && (!last || last.kind === 'user' || (last.kind === 'tool' && last.status !== 'running') || last.kind === 'permission' && !!last.resolved)
   const folderName = meta.folder.split(/[\\/]/).filter(Boolean).pop() ?? meta.folder
+  const promptLabel = BUILTIN_PROMPTS.find((p) => p.id === (promptPreset ?? 'default'))?.label
+  const hasCustomPrompt = !!systemPrompt?.trim()
+  const promptNote = promptLabel && (promptPreset && promptPreset !== 'default' || hasCustomPrompt)
+    ? `${promptLabel}${hasCustomPrompt ? ' + custom' : ''}`
+    : hasCustomPrompt ? 'Custom instructions' : null
 
   return (
     <div className="chatview">
@@ -145,6 +155,12 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
             <span className="chat-agent">{AGENT_ICON[meta.agent]} {meta.agent}</span>
             <span className="chat-dot">·</span>
             <span title={meta.folder}>{folderName}</span>
+            {promptNote && (
+              <>
+                <span className="chat-dot">·</span>
+                <span className="chat-prompt-note" title={systemPrompt || promptLabel || ''}>{promptNote}</span>
+              </>
+            )}
           </span>
         </div>
         <div className="chat-header-actions">

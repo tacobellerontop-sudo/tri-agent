@@ -57,6 +57,7 @@ export class ClaudeAdapter implements AgentAdapter {
     if (this.opts.mode && this.opts.mode !== 'default') a.push('--permission-mode', this.opts.mode)
     if (this.opts.model && this.opts.model !== 'default') a.push('--model', this.opts.model)
     if (this.opts.effort) a.push('--effort', this.opts.effort)
+    if (this.opts.systemPrompt?.trim()) a.push('--append-system-prompt', this.opts.systemPrompt.trim())
     if (this.opts.resume) a.push('--resume', this.opts.resume)
     return a
   }

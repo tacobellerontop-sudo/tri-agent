@@ -11,6 +11,8 @@ export interface AgentConfig {
   agent: 'claude' | 'pi' | 'opencode'
   model: string
   folder: string
+  promptPreset?: string
+  systemPrompt?: string
 }
 
 interface OpenChat {

@@ -27,6 +27,8 @@ interface ChatState {
   modes: PermissionModeOption[]
   mode?: string
   account: { label: string | null; detail?: string }
+  promptPreset?: string
+  systemPrompt?: string
 }
 
 interface InstallResult {
@@ -50,7 +52,7 @@ interface ElectronAPI {
   collapseWindow: () => Promise<void>
 
   // Chat
-  chatNew:       (cfg: { agent: string; model: string; folder: string }) => Promise<OpenResult>
+  chatNew:       (cfg: { agent: string; model: string; folder: string; promptPreset?: string; systemPrompt?: string }) => Promise<OpenResult>
   /** Opens the agent's cloud environment (claude.ai/code) in its own window. */
   openOnline:    (agent: string) => Promise<{ ok: boolean; error?: string }>
   chatOpen:      (id: string) => Promise<OpenResult>

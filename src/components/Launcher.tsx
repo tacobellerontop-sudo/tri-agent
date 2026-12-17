@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import type { AgentConfig } from '../App'
 import { NO_ONLINE_REASON, hasOnline } from '../../shared/online'
 import { TOOL_IDS, type DepStatus, type DepsReport, type Source, type ToolId, type ToolStatus } from '../../shared/deps'
+import { BUILTIN_PROMPTS } from '../../shared/prompts'
 
 type AgentId = 'claude' | 'opencode' | 'pi'
 type Environment = 'local' | 'online'
@@ -48,6 +49,9 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
   const [onlineOpened, setOnlineOpened] = useState(false)
   const [busy,     setBusy]     = useState(false)
   const [launchError, setLaunchError] = useState<string | null>(null)
+  const [promptPreset, setPromptPreset] = useState('default')
+  const [systemPrompt, setSystemPrompt] = useState('')
+  const [showPrompt, setShowPrompt] = useState(false)
 
   // Where each agent (and Node.js) comes from: this PC, or tri-agent's own copy
   const [deps,      setDeps]      = useState<DepsReport | null>(null)
@@ -180,7 +184,13 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
     if (!folder || busy) return
     setBusy(true)
     setLaunchError(null)
-    const err = await onLaunch({ agent: agentId, model, folder })
+    const err = await onLaunch({
+      agent: agentId,
+      model,
+      folder,
+      promptPreset: promptPreset !== 'default' ? promptPreset : undefined,
+      systemPrompt: systemPrompt.trim() || undefined,
+    })
     if (err) {
       setLaunchError(err)
       setBusy(false)
@@ -369,6 +379,42 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
               ))}
             </select>
           </div>
+        </div>
+      )}
+
+      {/* Instruction template / preset + custom system prompt */}
+      {showLocal && selectedStatus === 'installed' && (
+        <div className="launcher-section">
+          <div className="launcher-label-row">
+            <span className="launcher-label">instructions</span>
+            <button
+              className={`runtime-link prompt-toggle ${showPrompt ? 'on' : ''}`}
+              onClick={() => setShowPrompt((v) => !v)}
+              type="button"
+            >
+              {showPrompt ? 'hide' : systemPrompt.trim() ? 'edit' : 'add custom'}
+            </button>
+          </div>
+          <div className="model-select">
+            <select value={promptPreset} onChange={(e) => setPromptPreset(e.target.value)}>
+              {BUILTIN_PROMPTS.map((p) => (
+                <option key={p.id} value={p.id}>{p.label} — {p.description}</option>
+              ))}
+            </select>
+          </div>
+          {showPrompt && (
+            <textarea
+              className="prompt-textarea"
+              value={systemPrompt}
+              onChange={(e) => setSystemPrompt(e.target.value)}
+              placeholder="Optional extra instructions for this session (e.g. tone, project rules, or a role). Added on top of the preset."
+              rows={4}
+              spellCheck
+            />
+          )}
+          {!showPrompt && systemPrompt.trim() && (
+            <div className="source-meta"><span className="source-path">Custom instructions will be added to this session.</span></div>
+          )}
         </div>
       )}
 

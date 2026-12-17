@@ -1,6 +1,7 @@
 // One open conversation: its transcript, the agent process behind it, and
 // saving to history as it changes.
 import { STEERING, applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
+import { resolveSystemPrompt } from '../shared/prompts'
 import { AgentRunner } from './agents/runner'
 import { localAccount, type AccountLabel } from './account'
 import { buildSandboxEnv } from './installer'
@@ -18,6 +19,8 @@ export class ChatSession {
   private usage: UsageInfo = {}
   private modes: PermissionModeOption[] = []
   private account: AccountLabel = { label: null }
+  /** For fresh sessions, prefix the first prompt with session instructions as a cross-agent fallback. */
+  private pendingPromptPrefix: string | null = null
 
   constructor(
     public conv: Conversation,
@@ -35,12 +38,19 @@ export class ChatSession {
   /** Start (or restart) the agent, resuming its own session when we know it. */
   async start() {
     this.runner?.stop()
+    const systemPrompt = resolveSystemPrompt(this.conv.meta.promptPreset, this.conv.meta.systemPrompt)
+    // Claude gets --append-system-prompt; opencode gets ACP _meta.systemPrompt.
+    // For pi (and as a fallback), prepend instructions to the first prompt of a fresh session.
+    this.pendingPromptPrefix = systemPrompt && !this.conv.meta.nativeSessionId && (this.conv.meta.agent === 'pi')
+      ? `[Session instructions]\n${systemPrompt}\n\n[User message]\n`
+      : null
     const runner = new AgentRunner(
       {
         agent: this.conv.meta.agent,
         model: this.conv.meta.model,
         effort: this.conv.meta.effort,
         mode: this.conv.meta.permissionMode,
+        systemPrompt: systemPrompt || undefined,
         folder: this.conv.meta.folder,
         userData: this.userData,
         resume: this.conv.meta.nativeSessionId,
@@ -70,7 +80,12 @@ export class ChatSession {
         return
       }
     }
-    this.runner?.prompt(t)
+    let toSend = t
+    if (this.pendingPromptPrefix) {
+      toSend = this.pendingPromptPrefix + t
+      this.pendingPromptPrefix = null
+    }
+    this.runner?.prompt(toSend)
   }
 
   interrupt() {
@@ -124,6 +139,8 @@ export class ChatSession {
       modes: this.modes,
       account: this.account,
       mode: this.conv.meta.permissionMode,
+      promptPreset: this.conv.meta.promptPreset,
+      systemPrompt: this.conv.meta.systemPrompt,
     }
   }
 

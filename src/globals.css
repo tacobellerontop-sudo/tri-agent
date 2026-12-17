@@ -1875,3 +1875,49 @@ html, body {
   margin-top: 0;
   color: var(--fg);
 }
+
+/* ── Prompt / instructions ───────────────────────── */
+
+.launcher-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-toggle {
+  font-size: 10px;
+  padding: 0;
+}
+
+.prompt-textarea {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color 0.12s;
+}
+
+.prompt-textarea:focus {
+  border-color: #444;
+}
+
+.prompt-textarea::placeholder {
+  color: #555;
+}
+
+.chat-prompt-note {
+  color: #8a8a8a;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

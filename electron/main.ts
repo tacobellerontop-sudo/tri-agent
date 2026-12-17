@@ -125,13 +125,25 @@ function setupIpc() {
     }
   }
 
-  ipcMain.handle('chat-new', async (_e, cfg: { agent: string; model: string; folder: string }) => {
+  ipcMain.handle('chat-new', async (_e, cfg: { agent: string; model: string; folder: string; promptPreset?: string; systemPrompt?: string }) => {
     if (!isAgentId(cfg?.agent)) return { ok: false, error: `unknown agent: ${cfg?.agent}` }
     const now = Date.now()
     const id = history.newId()
+    const promptPreset = typeof cfg?.promptPreset === 'string' ? cfg.promptPreset : undefined
+    const systemPrompt = typeof cfg?.systemPrompt === 'string' ? cfg.systemPrompt : undefined
     const next = new ChatSession(
       {
-        meta: { id, agent: cfg.agent, model: cfg.model || 'default', folder: cfg.folder, title: 'New chat', createdAt: now, updatedAt: now },
+        meta: {
+          id,
+          agent: cfg.agent,
+          model: cfg.model || 'default',
+          folder: cfg.folder,
+          title: 'New chat',
+          ...(promptPreset && promptPreset !== 'default' ? { promptPreset } : {}),
+          ...(systemPrompt?.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
+          createdAt: now,
+          updatedAt: now,
+        },
         items: [],
       },
       history,
