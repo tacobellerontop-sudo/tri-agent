@@ -106,6 +106,24 @@ describe('AcpAdapter (opencode)', () => {
     expect(h.events.at(-1)).toEqual({ type: 'busy', busy: false })
   })
 
+  it('says so when a turn ends with nothing to show', async () => {
+    const h = harness(make)
+    h.adapter.start()
+    reply(h, {}); await tick()
+    reply(h, { sessionId: 's' }); await tick()
+    h.adapter.prompt('hi')
+    h.feed({ jsonrpc: '2.0', id: h.writes.at(-1).id, result: { stopReason: 'end_turn' } })
+    await tick()
+    expect(h.items.at(-1)).toMatchObject({ kind: 'notice', level: 'info', text: expect.stringContaining('finished without a reply') })
+
+    h.adapter.prompt('again')
+    const p = h.writes.at(-1)
+    h.feed({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } } })
+    h.feed({ jsonrpc: '2.0', id: p.id, result: { stopReason: 'end_turn' } })
+    await tick()
+    expect(h.events.filter((e) => e.type === 'notice')).toHaveLength(1)
+  })
+
   it('refuses client methods it did not advertise', () => {
     const h = harness(make)
     h.feed({ jsonrpc: '2.0', id: 3, method: 'fs/read_text_file', params: {} })

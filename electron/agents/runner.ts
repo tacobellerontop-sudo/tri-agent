@@ -110,6 +110,10 @@ export class AgentRunner {
         this.onEvent({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
       } else if (!this.sawOutput) {
         this.onEvent({ type: 'notice', level: 'error', text: `${this.cfg.agent} exited before saying anything (code ${code}).` })
+      } else {
+        // It quit on its own after starting, with nothing on stderr. Say so,
+        // or a turn it was running just ends with no reply and no error.
+        this.onEvent({ type: 'notice', level: code === 0 ? 'info' : 'error', text: `${this.cfg.agent} stopped unexpectedly (code ${code}). Send a message to start it again.` })
       }
       this.onEvent({ type: 'busy', busy: false })
       this.onEvent({ type: 'exit', code })
