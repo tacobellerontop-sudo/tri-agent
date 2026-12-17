@@ -71,6 +71,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   gitSignIn:       (token: string) => ipcRenderer.invoke('git-sign-in', token),
   gitSignOut:      () => ipcRenderer.invoke('git-sign-out'),
   gitNewTokenPage: () => ipcRenderer.invoke('git-new-token-page'),
+
+  // API keys and custom endpoints
+  keysView:           () => ipcRenderer.invoke('keys-view'),
+  keysSave:           (provider: string, key: string, useForClaude?: boolean) => ipcRenderer.invoke('keys-save', provider, key, useForClaude),
+  keysRemove:         (provider: string) => ipcRenderer.invoke('keys-remove', provider),
+  keysSetClaude:      (on: boolean) => ipcRenderer.invoke('keys-claude', on),
+  keysSaveEndpoint:   (input: unknown) => ipcRenderer.invoke('keys-save-endpoint', input),
+  keysRemoveEndpoint: (id: string) => ipcRenderer.invoke('keys-remove-endpoint', id),
+  keysFetchModels:    (baseUrl: string, key?: string, id?: string) => ipcRenderer.invoke('keys-fetch-models', baseUrl, key, id),
+  keysOpenPage:       (provider: string) => ipcRenderer.invoke('keys-open-page', provider),
   installTool:    (toolId: string) =>
     ipcRenderer.invoke('install-tool', toolId) as Promise<{ success: boolean; error?: string }>,
 

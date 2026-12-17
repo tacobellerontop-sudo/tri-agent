@@ -24,6 +24,11 @@ export interface DepStatus {
   active: Source | null
   /** Why a copy that was found can't be used (e.g. Node too old). */
   note?: string
+  /**
+   * Agents only: the copy in use is an old package the agent no longer ships
+   * as (e.g. pi's @mariozechner/pi-coding-agent). Says what to do about it.
+   */
+  outdated?: string
 }
 
 export interface ToolStatus extends DepStatus {

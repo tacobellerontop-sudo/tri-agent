@@ -240,7 +240,29 @@ export async function agentStatus(agent: AgentId): Promise<DepStatus> {
   const system = await findSystemAgent(agent, dir).catch(() => null)
   let app: Found | null = null
   try { app = findAppAgent(agent, dir) } catch {}
-  return status(system, app, pref)
+  const st = status(system, app, pref)
+  const legacy = st.active ? legacyPackageOf(agent, st[st.active]!.path) : null
+  if (legacy) {
+    st.outdated = `This ${AGENT_PACKAGES[agent].cmd} is the old ${legacy} package, which no longer gets updates. ` +
+      `Update installs ${AGENT_PACKAGES[agent].pkg} into tri-agent's folder.`
+  }
+  return st
+}
+
+/**
+ * The deprecated package an agent executable belongs to, if any. npm's
+ * Windows shims (.cmd/.ps1) and Unix symlinks both name the package path.
+ */
+export function legacyPackageOf(agent: AgentId, exe: string): string | null {
+  const legacy = AGENT_PACKAGES[agent].legacy
+  if (!legacy?.length) return null
+  let text = ''
+  try { text += fs.realpathSync(exe) + '\n' } catch {}
+  try {
+    if (fs.statSync(exe).size < 64 * 1024) text += fs.readFileSync(exe, 'utf8')
+  } catch {}
+  const norm = text.replace(/\\/g, '/')
+  return legacy.find((pkg) => norm.includes(`node_modules/${pkg}/`)) ?? null
 }
 
 export async function report(): Promise<DepsReport> {

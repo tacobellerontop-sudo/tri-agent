@@ -1921,3 +1921,30 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── API keys ────────────────────────────────────── */
+
+.key-hint {
+  font-size: 9.5px;
+  color: var(--dim);
+  letter-spacing: 0.04em;
+}
+
+.key-claude {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.key-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.key-field { width: 100%; }
+.key-provider { width: 100%; }

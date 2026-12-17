@@ -95,3 +95,26 @@ describe('npmGlobalBinDir', () => {
     expect(npmGlobalBinDir('/usr/local', false)).toBe(path.join('/usr/local', 'bin'))
   })
 })
+
+describe('legacy agent packages', () => {
+  it('flags a pi shim from the old @mariozechner package', async () => {
+    const { legacyPackageOf } = await import('../electron/deps')
+    const shim = path.join(tmp, 'pi.cmd')
+    fs.writeFileSync(shim, '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@mariozechner\\pi-coding-agent\\dist\\cli.js" %*\r\n')
+    expect(legacyPackageOf('pi', shim)).toBe('@mariozechner/pi-coding-agent')
+    fs.writeFileSync(shim, '"%dp0%\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js" %*\r\n')
+    expect(legacyPackageOf('pi', shim)).toBeNull()
+    expect(legacyPackageOf('opencode', shim)).toBeNull()
+  })
+
+  it('finds old packages in the private npm prefix so they are removed first', async () => {
+    const { installedLegacyPackages, npmUninstallArgs } = await import('../electron/installer')
+    const dir = path.join(tmp, 'deps')
+    expect(installedLegacyPackages('pi', dir, true)).toEqual([])
+    fs.mkdirSync(path.join(dir, 'npm', 'node_modules', '@mariozechner', 'pi-coding-agent'), { recursive: true })
+    expect(installedLegacyPackages('pi', dir, true)).toEqual(['@mariozechner/pi-coding-agent'])
+    expect(npmUninstallArgs(['@mariozechner/pi-coding-agent'], dir)).toEqual([
+      'uninstall', '--global', '--prefix', path.join(dir, 'npm'), '--cache', path.join(dir, 'npm-cache'), '--no-fund', '--no-audit', '@mariozechner/pi-coding-agent',
+    ])
+  })
+})

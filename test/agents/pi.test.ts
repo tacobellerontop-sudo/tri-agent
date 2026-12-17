@@ -118,3 +118,75 @@ describe('PiAdapter permission modes', () => {
   })
 })
 
+
+describe('PiAdapter runs (pi 1.x events)', () => {
+  const assistantEnd = (extra: any = {}) => ({ type: 'message_end', message: { role: 'assistant', content: [], ...extra } })
+
+  it('passes session instructions as a file', () => {
+    expect(harness(make, { systemPromptFile: 'C:\\tmp\\p.md' }).adapter.args()).toEqual([
+      '--mode', 'rpc', '--append-system-prompt', 'C:\\tmp\\p.md',
+    ])
+  })
+
+  it('stays busy through automatic retries and says it is retrying', () => {
+    const h = harness(make)
+    h.adapter.prompt('hi')
+    h.feed(
+      { type: 'agent_start' },
+      assistantEnd({ stopReason: 'error', errorMessage: '500 upstream exploded' }),
+      { type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: '500 upstream exploded' },
+      { type: 'agent_end', messages: [], willRetry: true },
+    )
+    expect(h.events.filter((e) => e.type === 'busy')).toEqual([{ type: 'busy', busy: true }])
+    expect(h.items.at(-1)).toMatchObject({ kind: 'notice', level: 'info' })
+    expect((h.items.at(-1) as any).text).toContain('attempt 1 of 3 in 2s')
+    h.feed(
+      { type: 'agent_start' },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok' } },
+      { type: 'agent_end', messages: [], willRetry: false },
+      { type: 'agent_settled', aborted: false },
+    )
+    expect(h.events.filter((e) => e.type === 'busy').at(-1)).toEqual({ type: 'busy', busy: false })
+  })
+
+  it('reports when the retries run out', () => {
+    const h = harness(make)
+    h.adapter.prompt('hi')
+    h.feed({ type: 'auto_retry_end', success: false, attempt: 3, finalError: 'terminated' })
+    expect(h.items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: 'pi gave up: terminated' })
+  })
+
+  it('says so when the model sends back nothing', () => {
+    const h = harness(make)
+    h.adapter.prompt('hi')
+    h.feed({ type: 'agent_start' }, assistantEnd({ stopReason: 'stop' }), { type: 'agent_end', messages: [] }, { type: 'agent_settled', aborted: false })
+    expect((h.items.at(-1) as any).text).toContain('finished without a reply')
+    expect(h.events.filter((e) => e.type === 'busy').at(-1)).toEqual({ type: 'busy', busy: false })
+  })
+
+  it('once pi sends agent_settled, only that ends a prompt', () => {
+    const h = harness(make)
+    h.adapter.prompt('one')
+    h.feed({ type: 'agent_start' }, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'a' } }, { type: 'agent_end', messages: [] }, { type: 'agent_settled', aborted: false })
+    h.adapter.prompt('two')
+    h.feed({ type: 'agent_start' }, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'b' } }, { type: 'agent_end', messages: [] })
+    expect(h.events.filter((e) => e.type === 'busy').at(-1)).toEqual({ type: 'busy', busy: true })
+    h.feed({ type: 'agent_settled', aborted: false })
+    expect(h.events.filter((e) => e.type === 'busy').at(-1)).toEqual({ type: 'busy', busy: false })
+  })
+
+  it('ends the prompt when an extension command handles it', () => {
+    const h = harness(make)
+    h.adapter.prompt('/hello')
+    h.feed({ id: 'tri-1', type: 'response', command: 'prompt', success: true, data: { disposition: 'handled' } })
+    expect(h.events.filter((e) => e.type === 'busy').at(-1)).toEqual({ type: 'busy', busy: false })
+  })
+
+  it('offers the thinking levels each model maps', async () => {
+    const { piThinkingLevels } = await import('../../electron/agents/pi')
+    expect(piThinkingLevels({ reasoning: false })).toBeUndefined()
+    expect(piThinkingLevels({ reasoning: true })).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(piThinkingLevels({ reasoning: true, thinkingLevelMap: { off: null, xhigh: 'xhigh', max: 'max' } }))
+      .toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  })
+})

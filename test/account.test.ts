@@ -39,3 +39,14 @@ describe('localAccount', () => {
     expect(localAccount('opencode', fs.mkdtempSync(path.join(os.tmpdir(), 'tri-acct-'))).label).toBeNull()
   })
 })
+
+describe('localAccount with tri-agent keys', () => {
+  it('counts providers tri-agent gives keys for, with or without an auth.json', async () => {
+    const { localAccount } = await import('../electron/account')
+    const fs = await import('fs'); const os = await import('os'); const path = await import('path')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acct-'))
+    expect(localAccount('pi', home, ['OpenRouter (key)'])).toEqual({ label: 'OpenRouter (key)', detail: 'Signed in to OpenRouter (key)' })
+    expect(localAccount('pi', home, []).label).toBeNull()
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+})

@@ -38,7 +38,9 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   args(): string[] {
-    return ['acp']
+    // With a port, the HTTP server opencode runs beside ACP listens there, so
+    // tri-agent can read its event stream (see serverEvent).
+    return this.opts.serverPort ? ['acp', '--port', String(this.opts.serverPort)] : ['acp']
   }
 
   start() {
@@ -287,9 +289,8 @@ export class AcpAdapter implements AgentAdapter {
         return
       }
       case 'session_info_update': {
-        // opencode retries a failed model call on its own (rate limits, provider
-        // outages) and reports each scheduled retry here, and nowhere else. Without
-        // a notice the chat just shows the typing dots while it waits.
+        // Some opencode builds report scheduled retries here. Current ones
+        // (1.19) don't, so the server event stream is the main source.
         const meta = u._meta
         if (!meta || typeof meta !== 'object' || !('opencode/retry' in meta)) return
         const retry = meta['opencode/retry']
@@ -297,17 +298,7 @@ export class AcpAdapter implements AgentAdapter {
           this.lastRetryError = null
           return
         }
-        const reason = String(retry.error?.message || retry.error?.type || 'the model call failed')
-        if (reason === this.lastRetryError) return // one notice per distinct failure, not per attempt
-        this.lastRetryError = reason
-        this.turnShowedSomething = true
-        const at = Date.parse(retry.nextRetryAt)
-        const wait = Number.isFinite(at) ? Math.max(0, Math.round((at - Date.now()) / 1000)) : null
-        this.io.emit({
-          type: 'notice',
-          level: 'info',
-          text: `opencode is retrying: ${reason}${wait !== null ? ` (next try in ${wait}s)` : ''}. Press stop to give up.`,
-        })
+        this.onRetry(String(retry.error?.message || retry.error?.type || 'the model call failed'), Date.parse(retry.nextRetryAt))
         return
       }
       case 'config_option_update':
@@ -322,6 +313,37 @@ export class AcpAdapter implements AgentAdapter {
         }
         return
     }
+  }
+
+  /**
+   * One event from the opencode server's /event stream. ACP sends nothing
+   * while opencode waits to retry a failed model call (rate limits, provider
+   * outages, dropped streams), and opencode keeps retrying with growing
+   * delays, so without this a failing model looks like a silent hang.
+   */
+  serverEvent(ev: any) {
+    if (!ev || typeof ev !== 'object' || !this.running) return
+    const props = ev.properties ?? {}
+    if (this.sessionId && props.sessionID && props.sessionID !== this.sessionId) return
+    if (ev.type === 'session.status') {
+      const st = props.status
+      if (st?.type === 'retry') this.onRetry(String(st.message || 'the model call failed'), Number(st.next), Number(st.attempt))
+    }
+  }
+
+  /** Say opencode is retrying: once per distinct failure, then again as attempts pile up. */
+  private onRetry(reason: string, nextAt: number, attempt?: number) {
+    const milestone = attempt !== undefined && [5, 10, 20, 50, 100].includes(attempt)
+    if (reason === this.lastRetryError && !milestone) return
+    this.lastRetryError = reason
+    this.turnShowedSomething = true
+    const wait = Number.isFinite(nextAt) ? Math.max(0, Math.round((nextAt - Date.now()) / 1000)) : null
+    const which = attempt && attempt > 1 ? ` (attempt ${attempt})` : ''
+    this.io.emit({
+      type: 'notice',
+      level: 'info',
+      text: `opencode is retrying${which}: ${reason}${wait !== null ? ` (next try in ${wait}s)` : ''}. Press stop to give up.`,
+    })
   }
 
   private onPermission(rpcId: number | string, params: any) {

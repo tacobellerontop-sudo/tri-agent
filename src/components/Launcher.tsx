@@ -3,6 +3,7 @@ import type { AgentConfig } from '../App'
 import { NO_ONLINE_REASON, hasOnline } from '../../shared/online'
 import { TOOL_IDS, type DepStatus, type DepsReport, type Source, type ToolId, type ToolStatus } from '../../shared/deps'
 import { BUILTIN_PROMPTS } from '../../shared/prompts'
+import { PROVIDERS, parseModelList, providerDef, type EndpointInfo, type KeysView } from '../../shared/providers'
 
 type AgentId = 'claude' | 'opencode' | 'pi'
 type Environment = 'local' | 'online'
@@ -333,6 +334,16 @@ export default function Launcher({ onLaunch, onShowHistory }: LauncherProps) {
         )
       )}
 
+      {/* The copy in use is an old package the agent no longer ships as */}
+      {!online && selectedStatus === 'installed' && selectedDeps?.outdated && (
+        <div className="install-banner">
+          <span className="install-banner-text">{selectedDeps.outdated}</span>
+          <button className="install-banner-btn" onClick={() => startInstall(agentId)} disabled={anyInstalling}>
+            update
+          </button>
+        </div>
+      )}
+
       {selectedStatus === 'installing' && (
         <div className="install-banner installing">
           <span className="install-banner-spinner" />
@@ -590,6 +601,7 @@ function ToolsPanel({ deps, disabled, onPick, onInstall, onClose }: {
         )
       })}
       <GitSignIn />
+      <ApiKeys />
       <button className="runtime-link" onClick={() => window.electronAPI.depsOpenFolder()} title={deps.depsDir}>
         open tri-agent's folder
       </button>
@@ -670,6 +682,198 @@ function GitSignIn() {
           <span className="tools-intro">Agents use your PC's git sign-in, if any.</span>
           <button className="install-banner-btn" onClick={() => setEditing(true)}>sign in to GitHub</button>
         </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * API keys for model providers, and custom OpenAI-compatible endpoints.
+ * Keys stay encrypted in tri-agent's data and are handed only to the agent
+ * processes, through their environment, when a chat starts.
+ */
+function ApiKeys() {
+  const [view, setView] = useState<KeysView | null>(null)
+  const [adding, setAdding] = useState<'key' | 'endpoint' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  // key form
+  const [provider, setProvider] = useState(PROVIDERS[0].id)
+  const [key, setKey] = useState('')
+  const [forClaude, setForClaude] = useState(false)
+
+  // endpoint form
+  const [editId, setEditId] = useState<string | undefined>(undefined)
+  const [epName, setEpName] = useState('')
+  const [epUrl, setEpUrl] = useState('')
+  const [epKey, setEpKey] = useState('')
+  const [epModels, setEpModels] = useState('')
+
+  useEffect(() => { window.electronAPI.keysView().then(setView) }, [])
+
+  const run = async (fn: () => Promise<{ ok: boolean; error?: string; view: KeysView }>, after?: () => void) => {
+    setBusy(true)
+    setError(null)
+    const res = await fn()
+    setBusy(false)
+    setView(res.view)
+    if (res.ok) after?.()
+    else setError(res.error ?? 'that failed')
+  }
+
+  const close = () => {
+    setAdding(null)
+    setError(null)
+    setKey('')
+    setEpKey('')
+  }
+
+  const editEndpoint = (e?: EndpointInfo) => {
+    setEditId(e?.id)
+    setEpName(e?.name ?? '')
+    setEpUrl(e?.baseUrl ?? '')
+    setEpKey('')
+    setEpModels(e?.models.join(', ') ?? '')
+    setError(null)
+    setAdding('endpoint')
+  }
+
+  const fetchModels = async () => {
+    setBusy(true)
+    setError(null)
+    const res = await window.electronAPI.keysFetchModels(epUrl, epKey || undefined, editId)
+    setBusy(false)
+    if (res.ok && res.models) setEpModels(res.models.join(', '))
+    else setError(res.error ?? "couldn't list the models")
+  }
+
+  const def = providerDef(provider)
+  const saved = new Set(view?.keys.map((k) => k.provider))
+
+  return (
+    <div className="tool-row">
+      <span className="launcher-label">api keys</span>
+      {!view ? (
+        <div className="tools-intro">checking...</div>
+      ) : (
+        <>
+          <p className="tools-intro">
+            Keys for opencode and pi, so you don't need their sign-in. They're stored encrypted in tri-agent
+            and only given to the agents. New chats pick up changes.
+          </p>
+          {view.keys.map((k) => (
+            <div key={k.provider} className="git-account">
+              <span>
+                <b>{providerDef(k.provider)?.name ?? k.provider}</b> <span className="key-hint">····{k.hint}</span>
+                {k.provider === 'anthropic' && (
+                  <label className="key-claude">
+                    <input
+                      type="checkbox"
+                      checked={!!k.useForClaude}
+                      disabled={busy}
+                      onChange={(e) => run(() => window.electronAPI.keysSetClaude(e.target.checked))}
+                    />
+                    use for claude too (bills the API, not your subscription)
+                  </label>
+                )}
+              </span>
+              <button className="runtime-link" disabled={busy} onClick={() => run(() => window.electronAPI.keysRemove(k.provider))}>remove</button>
+            </div>
+          ))}
+          {view.endpoints.map((e) => (
+            <div key={e.id} className="git-account">
+              <span>
+                <b>{e.name}</b> <span className="key-hint">{e.hasKey ? `····${e.hint}` : 'no key'}</span>
+                <span className="git-ident">{e.baseUrl} · {e.models.length} model{e.models.length === 1 ? '' : 's'} as {e.id}/…</span>
+              </span>
+              <span className="key-actions">
+                <button className="runtime-link" disabled={busy} onClick={() => editEndpoint(e)}>edit</button>
+                <button className="runtime-link" disabled={busy} onClick={() => run(() => window.electronAPI.keysRemoveEndpoint(e.id))}>remove</button>
+              </span>
+            </div>
+          ))}
+
+          {adding === 'key' && (
+            <div className="git-form">
+              <div className="model-select key-provider">
+                <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  {PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}{saved.has(p.id) ? ' (replace saved key)' : ''}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="folder-picker">
+                <input
+                  className="folder-path git-token"
+                  type="password"
+                  placeholder={def?.placeholder ?? 'API key'}
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && key && !busy) void run(() => window.electronAPI.keysSave(provider, key, forClaude), close) }}
+                  autoFocus
+                />
+                <button className="folder-btn" disabled={!key || busy} onClick={() => run(() => window.electronAPI.keysSave(provider, key, forClaude), close)}>save</button>
+              </div>
+              {provider === 'anthropic' && (
+                <label className="key-claude">
+                  <input type="checkbox" checked={forClaude} onChange={(e) => setForClaude(e.target.checked)} />
+                  use for claude too (bills the API, not your subscription)
+                </label>
+              )}
+              <span className="tools-intro">
+                <button className="runtime-link" onClick={() => window.electronAPI.keysOpenPage(provider)}>get a {def?.name} key</button>
+                {' · '}
+                <button className="runtime-link" onClick={close}>cancel</button>
+              </span>
+            </div>
+          )}
+
+          {adding === 'endpoint' && (
+            <div className="git-form">
+              <p className="tools-intro">
+                Any OpenAI-compatible API: a gateway, LM Studio (http://localhost:1234/v1), Ollama
+                (http://localhost:11434/v1), vLLM... It shows up in opencode's and pi's model list.
+              </p>
+              <input className="folder-path git-token key-field" placeholder="name, e.g. LM Studio" value={epName} onChange={(e) => setEpName(e.target.value)} autoFocus />
+              <input className="folder-path git-token key-field" placeholder="base URL, e.g. https://api.example.com/v1" value={epUrl} onChange={(e) => setEpUrl(e.target.value)} />
+              <input
+                className="folder-path git-token key-field"
+                type="password"
+                placeholder={editId && view.endpoints.find((x) => x.id === editId)?.hasKey ? 'key (leave empty to keep the saved one)' : 'API key (optional for local servers)'}
+                value={epKey}
+                onChange={(e) => setEpKey(e.target.value)}
+              />
+              <div className="folder-picker">
+                <input className="folder-path git-token" placeholder="model ids, comma separated" value={epModels} onChange={(e) => setEpModels(e.target.value)} />
+                <button className="folder-btn" disabled={!epUrl || busy} onClick={fetchModels}>fetch models</button>
+              </div>
+              <span className="tools-intro">
+                <button
+                  className="install-banner-btn"
+                  disabled={!epName || !epUrl || busy}
+                  onClick={() => run(() => window.electronAPI.keysSaveEndpoint({
+                    id: editId, name: epName, baseUrl: epUrl, key: epKey || undefined, models: parseModelList(epModels),
+                  }), close)}
+                >
+                  {busy ? 'saving...' : 'save endpoint'}
+                </button>
+                {' '}
+                <button className="runtime-link" onClick={close}>cancel</button>
+              </span>
+            </div>
+          )}
+
+          {error && <div className="tool-note">{error}</div>}
+          {!view.canSave && <div className="tool-note">Windows can't encrypt keys here, so they can't be saved.</div>}
+
+          {!adding && view.canSave && (
+            <div className="key-actions">
+              <button className="install-banner-btn" onClick={() => { setError(null); setAdding('key') }}>add an api key</button>
+              <button className="install-banner-btn" onClick={() => editEndpoint()}>add a custom endpoint</button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )
