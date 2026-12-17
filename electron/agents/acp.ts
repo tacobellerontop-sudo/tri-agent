@@ -110,11 +110,17 @@ export class AcpAdapter implements AgentAdapter {
   private sendPrompt(text: string) {
     this.running = true
     this.lastRetryError = null
+    this.turnShowedSomething = false
     this.call('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] })
       .then((res) => {
         if (res?.stopReason === 'cancelled') this.io.emit({ type: 'notice', level: 'info', text: 'Stopped.' })
         else if (res?.stopReason === 'refusal') this.io.emit({ type: 'notice', level: 'info', text: 'The model declined to continue.' })
         else if (res?.stopReason === 'max_tokens') this.io.emit({ type: 'notice', level: 'info', text: 'The reply hit the token limit.' })
+        else if (!this.turnShowedSomething) {
+          // opencode ended the turn normally but nothing came back: the model
+          // returned an empty reply. Without this the chat just goes idle.
+          this.io.emit({ type: 'notice', level: 'info', text: 'opencode finished without a reply: the model sent back nothing. Try again, or pick another model.' })
+        }
       })
       .catch((e) => {
         const text = e?.message ?? String(e)
@@ -219,6 +225,8 @@ export class AcpAdapter implements AgentAdapter {
   private labels = new Map<string, string>()
   /** The failure opencode last said it's retrying, so repeated attempts don't stack notices. */
   private lastRetryError: string | null = null
+  /** The running prompt has shown something (text, thinking, a tool or a notice). */
+  private turnShowedSomething = false
 
   handle(msg: any) {
     if (!msg || typeof msg !== 'object') return
@@ -245,6 +253,7 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private onUpdate(u: any) {
+    if (['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'].includes(u?.sessionUpdate)) this.turnShowedSomething = true
     switch (u?.sessionUpdate) {
       case 'agent_message_chunk':
         if (u.content?.type === 'text') this.io.emit({ type: 'text', text: u.content.text })
@@ -291,6 +300,7 @@ export class AcpAdapter implements AgentAdapter {
         const reason = String(retry.error?.message || retry.error?.type || 'the model call failed')
         if (reason === this.lastRetryError) return // one notice per distinct failure, not per attempt
         this.lastRetryError = reason
+        this.turnShowedSomething = true
         const at = Date.parse(retry.nextRetryAt)
         const wait = Number.isFinite(at) ? Math.max(0, Math.round((at - Date.now()) / 1000)) : null
         this.io.emit({
@@ -315,6 +325,7 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private onPermission(rpcId: number | string, params: any) {
+    this.turnShowedSomething = true
     // Auto-approve: answer for the user with the "allow once" option.
     if (this.mode === 'auto') {
       const allow = (params?.options ?? []).find((o: any) => o?.kind === 'allow_once') ?? (params?.options ?? []).find((o: any) => String(o?.kind).startsWith('allow'))
