@@ -183,3 +183,13 @@ describe('AcpAdapter permission modes', () => {
     expect(h.events.at(-1)).toEqual({ type: 'mode', mode: 'ask' })
   })
 })
+
+describe('errorText', () => {
+  it('adds the failure details opencode puts in error data', async () => {
+    const { errorText } = await import('../../electron/agents/acp')
+    expect(errorText({ code: -32603, message: 'Internal error: OpenCode service failure', data: { service: 'session', errorName: 'provider.api', status: 503, retryAfterMs: 2500 } }))
+      .toBe('Internal error: OpenCode service failure (provider.api, HTTP 503, retry in 3s)')
+    expect(errorText({ message: 'Internal error', data: { message: 'boom' } })).toBe('Internal error: boom')
+    expect(errorText({ message: 'Internal error' })).toBe('Internal error')
+  })
+})

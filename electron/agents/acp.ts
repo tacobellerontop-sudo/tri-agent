@@ -355,11 +355,20 @@ function unifiedish(oldText: string, newText: string): string {
   return [...a.filter((l) => !inB.has(l)).map((l) => '- ' + l), ...b.filter((l) => !inA.has(l)).map((l) => '+ ' + l)].join('\n')
 }
 
-function errorText(err: any): string {
+export function errorText(err: any): string {
   const base = String(err?.message ?? 'error')
   const data = err?.data
-  if (data && typeof data === 'object' && typeof data.message === 'string' && !base.includes(data.message)) return `${base}: ${data.message}`
-  return base
+  if (!data || typeof data !== 'object') return base
+  let text = typeof data.message === 'string' && !base.includes(data.message) ? `${base}: ${data.message}` : base
+  // opencode's "service failure" errors carry what failed in data: the error
+  // type, the provider's HTTP status and a retry hint. Show them, so a bare
+  // "Internal error" says whether it was the provider, a rate limit, etc.
+  const details: string[] = []
+  if (typeof data.errorName === 'string' && data.errorName) details.push(data.errorName)
+  if (typeof data.status === 'number') details.push(`HTTP ${data.status}`)
+  if (typeof data.retryAfterMs === 'number' && data.retryAfterMs > 0) details.push(`retry in ${Math.ceil(data.retryAfterMs / 1000)}s`)
+  if (details.length) text += ` (${details.join(', ')})`
+  return text
 }
 
 /** Select options may be flat or grouped ({ group, name, options }). */
