@@ -104,8 +104,16 @@ The window is light on memory:
   it then uses no memory.
 - Minimized for a minute, its page is unloaded, and it reloads where you were
   when you bring it back.
-- Spellcheck and Chromium's spare renderer process are off, and the title
-  shows how much memory all of tri-agent is using.
+- Site isolation is off, so claude.ai's cross-site frames share its process
+  instead of getting 50-100 MB processes of their own. The renderers stay
+  sandboxed, and the window only loads claude.ai and its sign-in pages.
+- Analytics, ad and support-chat scripts (Google Tag Manager, Segment,
+  Intercom...) are blocked in the window. Sign-in, payments and Cloudflare
+  checks aren't.
+- GPU acceleration, the back/forward cache, spellcheck and Chromium's spare
+  renderer process are off.
+- The title shows the memory in use: the claude.ai page, and the rest of
+  tri-agent.
 
 Links to anything other than claude.ai and its sign-in pages (Google, Apple,
 GitHub) open in your normal browser. The claude.ai sign-in is kept in
