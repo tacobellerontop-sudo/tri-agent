@@ -1,6 +1,7 @@
 // Claude Code in print mode with stream-json on both stdin and stdout: the same
 // protocol the Claude Agent SDK uses. Permission prompts arrive as
 // `can_use_tool` control requests because of --permission-prompt-tool stdio.
+import { randomUUID } from 'crypto'
 import { claudeAccount } from '../account'
 import { decodeAnswers, looksLikeAuthError, type ModelOption, type Question, type PermissionModeOption, type UsageInfo, type UsageLimit } from '../../shared/chat'
 
@@ -17,6 +18,8 @@ import { contentToText, describeInput, type AdapterIO, type AdapterOptions, type
 interface PendingPermission {
   input: Record<string, unknown>
   suggestions?: unknown[]
+  /** An AskUserQuestion card: the question texts it asks. */
+  questions?: string[]
 }
 
 export class ClaudeAdapter implements AgentAdapter {
@@ -29,6 +32,14 @@ export class ClaudeAdapter implements AgentAdapter {
   /** Our own control requests waiting for a reply, by request id. */
   private mode = 'default'
   private calls = new Map<string, (res: { ok: boolean; response?: any; error?: string }) => void>()
+  /** A turn is running (or a prompt was sent and its turn hasn't ended). */
+  private busy = false
+  /** Claude is producing output for a turn right now (between its first frame and its result). */
+  private inTurn = false
+  /** uuids of prompts we sent that no result has reported as answered yet. */
+  private unanswered = new Set<string>()
+  /** Protocol capabilities the CLI advertised on system/init. */
+  private capabilities = new Set<string>()
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -107,18 +118,66 @@ export class ClaudeAdapter implements AgentAdapter {
     })
   }
 
+  /**
+   * Send a prompt. While a turn is running the message goes in with priority
+   * "next": Claude reads it at the next tool boundary and folds it into the
+   * running turn (or starts a new turn for it if this one ends first), so the
+   * person can steer without stopping the agent.
+   */
   prompt(text: string) {
-    this.io.emit({ type: 'busy', busy: true })
+    // Typing instead of answering an open question: close the card so Claude
+    // carries on and reads the message as the reply.
+    for (const [id, p] of [...this.pending]) if (p.questions) this.repliedInChat(id, p)
+    const uuid = randomUUID()
+    const steering = this.busy
+    this.unanswered.add(uuid)
+    this.setBusy(true)
     this.io.write({
       type: 'user',
       message: { role: 'user', content: text },
       parent_tool_use_id: null,
+      uuid,
+      ...(steering ? { priority: 'next' } : {}),
     })
   }
 
   interrupt() {
     for (const id of [...this.pending.keys()]) this.answer(id, 'deny')
     this.control({ subtype: 'interrupt' })
+    // Between turns there's nothing for the interrupt to end: don't keep
+    // waiting for answers to prompts Claude may never get to.
+    if (!this.inTurn) {
+      this.unanswered.clear()
+      this.setBusy(false)
+    }
+  }
+
+  private repliedInChat(requestId: string, p: PendingPermission) {
+    this.pending.delete(requestId)
+    const response = this.capabilities.has('ask_user_question_unanswered_v1')
+      ? {
+          behavior: 'allow',
+          updatedInput: {
+            ...p.input,
+            answers: {},
+            annotations: Object.fromEntries(p.questions!.map((q) => [q, { unanswered: 'replied_in_chat' }])),
+          },
+        }
+      : { behavior: 'deny', message: "The user didn't pick an answer and replied in chat instead. Their next message is the reply." }
+    this.io.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+    this.io.emit({ type: 'permission-resolved', requestId, choice: 'Replied in chat' })
+  }
+
+  private setBusy(busy: boolean) {
+    if (busy === this.busy) return
+    this.busy = busy
+    this.io.emit({ type: 'busy', busy })
+  }
+
+  /** Any frame of a turn: a turn that starts for a queued message is busy again. */
+  private noteTurn() {
+    this.inTurn = true
+    this.setBusy(true)
   }
 
   answer(requestId: string, optionId: string) {
@@ -154,28 +213,41 @@ export class ClaudeAdapter implements AgentAdapter {
     switch (msg?.type) {
       case 'system':
         if (msg.subtype === 'init' && msg.session_id) this.io.emit({ type: 'session', sessionId: msg.session_id })
+        if (msg.subtype === 'init' && Array.isArray(msg.capabilities)) this.capabilities = new Set(msg.capabilities.map(String))
         // Claude can change mode itself (e.g. leaving plan mode).
         if (typeof msg.permissionMode === 'string') this.noteMode(msg.permissionMode)
         return
       case 'stream_event':
+        this.noteTurn()
         if (msg.parent_tool_use_id) return // a subagent's inner stream
         return this.onStreamEvent(msg.event)
       case 'assistant':
+        this.noteTurn()
         if (msg.parent_tool_use_id) return
         return this.onAssistant(msg.message)
       case 'user':
+        this.noteTurn()
         if (msg.parent_tool_use_id) return
         return this.onUser(msg.message)
       case 'rate_limit_event':
         return this.onRateLimit(msg.rate_limit_info)
-      case 'result':
-        this.io.emit({ type: 'busy', busy: false })
+      case 'result': {
+        this.inTurn = false
+        // The result lists the prompts this turn answered, including ones
+        // folded in mid-turn. Older CLIs don't say: assume it answered all.
+        const answered: unknown = Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids
+          : typeof msg.user_message_uuid === 'string' ? [msg.user_message_uuid] : null
+        if (Array.isArray(answered)) for (const id of answered) this.unanswered.delete(String(id))
+        else this.unanswered.clear()
+        // A message sent too late to fold in gets a turn of its own next.
+        if (this.unanswered.size === 0) this.setBusy(false)
         this.refreshUsage()
         if (typeof msg.subtype === 'string' && msg.subtype.startsWith('error')) {
           const text = Array.isArray(msg.errors) && msg.errors.length ? msg.errors.join('\n') : `Claude stopped (${msg.subtype})`
           this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
         }
         return
+      }
       case 'control_request':
         return this.onControlRequest(msg)
       case 'control_response': {
@@ -295,6 +367,7 @@ export class ClaudeAdapter implements AgentAdapter {
       if (req.tool_name === 'AskUserQuestion') {
         const questions = parseQuestions(input.questions)
         if (questions.length) {
+          this.pending.set(msg.request_id, { input, suggestions, questions: questions.map((q) => q.question) })
           this.io.emit({
             type: 'permission',
             requestId: msg.request_id,

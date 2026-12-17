@@ -14,6 +14,12 @@ export class PiAdapter implements AgentAdapter {
   private models: ModelOption[] = []
   private current?: string
   private thinking?: string
+  /** A prompt is running (from sending it until agent_end). */
+  private busy = false
+  /** Command ids of prompts sent as steering, with their text, until pi accepts them. */
+  private steers = new Map<string, string>()
+  /** Steering pi refused (an older pi): sent as one prompt once the run ends. */
+  private followUps: string[] = []
 
   constructor(private opts: AdapterOptions, private io: AdapterIO) {}
 
@@ -51,9 +57,24 @@ export class PiAdapter implements AgentAdapter {
     this.thinking = effort
   }
 
+  /**
+   * Send a prompt. While pi is running one, the message goes in as steering:
+   * pi delivers it once the current tool calls finish, inside the same run.
+   */
   prompt(text: string) {
-    this.io.emit({ type: 'busy', busy: true })
+    if (this.busy) {
+      const id = this.command({ type: 'prompt', message: text, streamingBehavior: 'steer' })
+      this.steers.set(id, text)
+      return
+    }
+    this.setBusy(true)
     this.command({ type: 'prompt', message: text })
+  }
+
+  private setBusy(busy: boolean) {
+    if (busy === this.busy) return
+    this.busy = busy
+    this.io.emit({ type: 'busy', busy })
   }
 
   interrupt() {
@@ -86,11 +107,19 @@ export class PiAdapter implements AgentAdapter {
 
   handle(msg: any) {
     switch (msg?.type) {
-      case 'response':
+      case 'response': {
+        const steer = msg.id !== undefined ? this.steers.get(String(msg.id)) : undefined
+        if (steer !== undefined) this.steers.delete(String(msg.id))
+        if (steer !== undefined && msg.success === false) {
+          // pi without steering support (or the run ended meanwhile): send it after.
+          this.followUps.push(steer)
+          if (!this.busy) this.flushFollowUps()
+          return
+        }
         if (msg.success === false) {
           const text = String(msg.error ?? `pi rejected ${msg.command}`)
           this.io.emit({ type: 'notice', level: 'error', text, auth: looksLikeAuthError(text) })
-          if (msg.command === 'prompt') this.io.emit({ type: 'busy', busy: false })
+          if (msg.command === 'prompt') this.setBusy(false)
         } else if (msg.command === 'get_state') {
           const id = msg.data?.sessionFile || msg.data?.sessionId
           if (id) this.io.emit({ type: 'session', sessionId: String(id) })
@@ -120,11 +149,13 @@ export class PiAdapter implements AgentAdapter {
           this.io.emit({ type: 'model', effort: this.thinking })
         }
         return
+      }
       case 'agent_start':
-        this.io.emit({ type: 'busy', busy: true })
+        this.setBusy(true)
         return
       case 'agent_end':
-        this.io.emit({ type: 'busy', busy: false })
+        this.setBusy(false)
+        this.flushFollowUps()
         this.command({ type: 'get_state' })
         this.command({ type: 'get_session_stats' })
         return
@@ -223,8 +254,16 @@ export class PiAdapter implements AgentAdapter {
     }
   }
 
-  private command(cmd: Record<string, unknown>) {
-    this.io.write({ id: `tri-${++this.seq}`, ...cmd })
+  private flushFollowUps() {
+    if (!this.followUps.length) return
+    const text = this.followUps.splice(0).join('\n\n')
+    this.prompt(text)
+  }
+
+  private command(cmd: Record<string, unknown>): string {
+    const id = `tri-${++this.seq}`
+    this.io.write({ id, ...cmd })
+    return id
   }
 }
 

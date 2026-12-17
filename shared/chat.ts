@@ -7,6 +7,15 @@ export type AgentId = 'claude' | 'opencode' | 'pi'
 
 export type ToolStatus = 'running' | 'done' | 'error'
 
+export type SteerKind = 'live' | 'queued'
+
+/**
+ * What happens to a message sent while the agent is working: claude and pi
+ * take it into the running turn; opencode (ACP) can't, so it waits for the
+ * turn to end.
+ */
+export const STEERING: Record<AgentId, SteerKind> = { claude: 'live', pi: 'live', opencode: 'queued' }
+
 export interface PermissionOption {
   id: string
   label: string
@@ -99,7 +108,13 @@ export interface PlanEntry {
 }
 
 export type ChatItem =
-  | { kind: 'user'; id: string; text: string }
+  | {
+      kind: 'user'
+      id: string
+      text: string
+      /** Sent while the agent was working: steered the running turn (live) or waited for it to end (queued). */
+      steer?: SteerKind
+    }
   | { kind: 'assistant'; id: string; text: string }
   | { kind: 'thinking'; id: string; text: string }
   | {
@@ -130,7 +145,7 @@ export type ChatItem =
   | { kind: 'notice'; id: string; level: 'error' | 'info'; text: string; auth?: boolean }
 
 export type ChatEvent =
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; steer?: SteerKind }
   /** Assistant text delta. newBlock starts a new bubble even if the last item is text. */
   | { type: 'text'; text: string; newBlock?: boolean }
   | { type: 'thinking'; text: string; newBlock?: boolean }
@@ -203,7 +218,7 @@ function replaceAt<T>(arr: T[], i: number, v: T): T[] {
 export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
   switch (ev.type) {
     case 'user':
-      return [...items, { kind: 'user', id: nextId(items, 'user'), text: ev.text }]
+      return [...items, { kind: 'user', id: nextId(items, 'user'), text: ev.text, ...(ev.steer ? { steer: ev.steer } : {}) }]
 
     case 'text':
     case 'thinking': {

@@ -1,6 +1,6 @@
 // One open conversation: its transcript, the agent process behind it, and
 // saving to history as it changes.
-import { applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
+import { STEERING, applyEvent, mergeUsage, settleTranscript, titleFrom, type ChatEvent, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../shared/chat'
 import { AgentRunner } from './agents/runner'
 import { localAccount, type AccountLabel } from './account'
 import { buildSandboxEnv } from './installer'
@@ -56,9 +56,12 @@ export class ChatSession {
     if (this.closed) return
     const t = text.trim()
     if (!t) return
-    this.onEvent({ type: 'user', text: t })
+    // Sent while the agent works: it goes to the running agent as guidance
+    // (or waits for the turn to end, where the agent can't take it mid-turn).
+    const steering = this.busy && !!this.runner?.running
+    this.onEvent(steering ? { type: 'user', text: t, steer: STEERING[this.conv.meta.agent] } : { type: 'user', text: t })
     this.checkLocalAccount()
-    if (this.restartOnNextPrompt || !this.runner?.running) {
+    if (!steering && (this.restartOnNextPrompt || !this.runner?.running)) {
       this.restartOnNextPrompt = false
       try {
         await this.start()

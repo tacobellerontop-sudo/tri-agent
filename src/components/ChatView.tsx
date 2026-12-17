@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { applyEvent, encodeAnswers, mergeUsage, type ChatItem, type Question, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
+import { STEERING, applyEvent, encodeAnswers, mergeUsage, type ChatItem, type Question, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
 import { renderMarkdown } from '../lib/markdown'
 import ToolCard from './ToolCard'
 import ModelPicker from './ModelPicker'
@@ -84,12 +84,13 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
   }
 
   const send = useCallback(() => {
+    // While the agent works, a message steers it instead of waiting.
     const text = draft.trim()
-    if (!text || busy) return
+    if (!text) return
     stickRef.current = true
     setDraft('')
     void window.electronAPI.chatSend(text)
-  }, [draft, busy])
+  }, [draft])
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -200,24 +201,32 @@ export default function ChatView({ conversation, initialBusy, startError }: Chat
             ref={inputRef}
             value={draft}
             rows={1}
-            placeholder={busy ? `${meta.agent} is working… (esc to stop)` : `Message ${meta.agent}`}
+            placeholder={busy
+              ? (STEERING[meta.agent] === 'live' ? `${meta.agent} is working… type to steer it, esc to stop` : `${meta.agent} is working… type to queue a message, esc to stop`)
+              : `Message ${meta.agent}`}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
             spellCheck
           />
-          {busy ? (
+          {busy && (
             <button className="composer-btn stop" onClick={() => window.electronAPI.chatInterrupt()} title="Stop (Esc)">
               <span className="stop-square" />
             </button>
-          ) : (
-            <button className="composer-btn" onClick={send} disabled={!draft.trim()} title="Send (Enter)">
+          )}
+          {(!busy || draft.trim()) && (
+            <button
+              className="composer-btn"
+              onClick={send}
+              disabled={!draft.trim()}
+              title={busy ? (STEERING[meta.agent] === 'live' ? 'Send to the running agent (Enter)' : 'Send when this turn ends (Enter)') : 'Send (Enter)'}
+            >
               ↑
             </button>
           )}
         </div>
         <div className="composer-foot">
           <ModePicker modes={modes} current={mode} onChange={(id) => void window.electronAPI.chatSetMode(id)} />
-          <div className="composer-hint">enter to send · shift+enter for a new line{nextMode(modes, mode) ? ' · shift+tab to switch mode' : ''}</div>
+          <div className="composer-hint">{busy ? (STEERING[meta.agent] === 'live' ? 'enter to steer' : 'enter to queue') : 'enter to send'} · shift+enter for a new line{nextMode(modes, mode) ? ' · shift+tab to switch mode' : ''}</div>
         </div>
       </div>
     </div>
@@ -260,7 +269,14 @@ function EditableTitle({ title, onRename }: { title: string; onRename: (t: strin
 const Item = memo(function Item({ item, onSignIn }: { item: ChatItem; onSignIn: () => void }) {
   switch (item.kind) {
     case 'user':
-      return <div className="msg-user"><div className="bubble">{item.text}</div></div>
+      return (
+        <div className={`msg-user ${item.steer ? 'steer' : ''}`}>
+          <div className="bubble">{item.text}</div>
+          {item.steer && (
+            <div className="steer-tag">{item.steer === 'live' ? 'sent while working · steers this turn' : 'sent while working · goes out when this turn ends'}</div>
+          )}
+        </div>
+      )
     case 'assistant':
       return <Markdown text={item.text} />
     case 'thinking':
