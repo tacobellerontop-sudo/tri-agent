@@ -14,6 +14,42 @@ export interface PermissionOption {
   kind: 'allow' | 'allow-always' | 'deny' | 'neutral'
 }
 
+/** One choice of a question the agent asks the user. */
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+/** A question the agent asks the user (claude's AskUserQuestion, pi's input dialogs). */
+export interface Question {
+  question: string
+  /** Short tag shown above the question, e.g. "Auth method". */
+  header?: string
+  /** May be empty: then the only answer is free text. */
+  options: QuestionOption[]
+  multiSelect?: boolean
+}
+
+/** Answers to a question card travel as an option id with this prefix + JSON. */
+const ANSWERS_PREFIX = 'answers:'
+
+/** Encode answers (question text to answer) as the option id sent back to the adapter. */
+export function encodeAnswers(answers: Record<string, string>): string {
+  return ANSWERS_PREFIX + JSON.stringify(answers)
+}
+
+/** Decode an option id made by encodeAnswers, or null if it isn't one. */
+export function decodeAnswers(optionId: string): Record<string, string> | null {
+  if (!optionId.startsWith(ANSWERS_PREFIX)) return null
+  try {
+    const v = JSON.parse(optionId.slice(ANSWERS_PREFIX.length))
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const out: Record<string, string> = {}
+    for (const [k, a] of Object.entries(v)) out[k] = String(a)
+    return out
+  } catch { return null }
+}
+
 /** One model the agent says it can use, as shown in the model picker. */
 export interface ModelOption {
   /** What the agent takes to switch to it (claude alias, provider/model id...). */
@@ -85,6 +121,8 @@ export type ChatItem =
       /** Render the detail as markdown (e.g. a plan) instead of plain text. */
       markdown?: boolean
       options: PermissionOption[]
+      /** Set when the card asks questions rather than for permission. */
+      questions?: Question[]
       /** Label of the option picked, or "cancelled"; unset while waiting. */
       resolved?: string
     }
@@ -106,7 +144,7 @@ export type ChatEvent =
       status?: ToolStatus
       output?: string
     }
-  | { type: 'permission'; requestId: string; title: string; detail?: string; markdown?: boolean; options: PermissionOption[] }
+  | { type: 'permission'; requestId: string; title: string; detail?: string; markdown?: boolean; options: PermissionOption[]; questions?: Question[] }
   | { type: 'permission-resolved'; requestId: string; choice: string }
   | { type: 'plan'; entries: PlanEntry[] }
   | { type: 'notice'; level: 'error' | 'info'; text: string; auth?: boolean }
@@ -222,6 +260,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
           detail: ev.detail,
           ...(ev.markdown ? { markdown: true } : {}),
           options: ev.options,
+          ...(ev.questions?.length ? { questions: ev.questions } : {}),
         },
       ]
 

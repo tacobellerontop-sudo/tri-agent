@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { applyEvent, mergeUsage, type ChatItem, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
+import { applyEvent, encodeAnswers, mergeUsage, type ChatItem, type Question, type Conversation, type ModelOption, type PermissionModeOption, type UsageInfo } from '../../shared/chat'
 import { renderMarkdown } from '../lib/markdown'
 import ToolCard from './ToolCard'
 import ModelPicker from './ModelPicker'
@@ -313,6 +313,11 @@ function Thinking({ text }: { text: string }) {
 }
 
 function PermissionCard({ item }: { item: Extract<ChatItem, { kind: 'permission' }> }) {
+  if (item.questions?.length) return <QuestionCard item={item} questions={item.questions} />
+  return <ApprovalCard item={item} />
+}
+
+function ApprovalCard({ item }: { item: Extract<ChatItem, { kind: 'permission' }> }) {
   const [sent, setSent] = useState(false)
   const answer = (id: string) => {
     setSent(true)
@@ -330,6 +335,108 @@ function PermissionCard({ item }: { item: Extract<ChatItem, { kind: 'permission'
         <div className="permission-actions">
           {item.options.map((o) => (
             <button key={o.id} className={`perm-btn ${o.kind}`} disabled={sent} onClick={() => answer(o.id)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const OTHER = '\0other'
+
+/** The agent asks one or more questions; each has options and/or a free-text answer. */
+function QuestionCard({ item, questions }: { item: Extract<ChatItem, { kind: 'permission' }>; questions: Question[] }) {
+  const [sent, setSent] = useState(false)
+  // Per question: picked option labels (OTHER for the free-text choice), and the text typed.
+  const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []))
+  const [other, setOther] = useState<string[]>(() => questions.map(() => ''))
+
+  const answerFor = (i: number): string => {
+    const q = questions[i]
+    const text = other[i].trim()
+    if (!q.options.length) return text
+    return picked[i].map((l) => (l === OTHER ? text : l)).filter(Boolean).join(', ')
+  }
+  const complete = questions.every((_, i) => answerFor(i) !== '')
+
+  const submit = () => {
+    if (sent || !complete) return
+    const answers: Record<string, string> = {}
+    questions.forEach((q, i) => { answers[q.question] = answerFor(i) })
+    setSent(true)
+    void window.electronAPI.chatAnswer(item.requestId, encodeAnswers(answers))
+  }
+  const decline = (id: string) => {
+    setSent(true)
+    void window.electronAPI.chatAnswer(item.requestId, id)
+  }
+  const toggle = (i: number, label: string) => {
+    setPicked((prev) => prev.map((cur, j) => {
+      if (j !== i) return cur
+      if (!questions[i].multiSelect) return [label]
+      return cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]
+    }))
+  }
+  const type = (i: number, text: string) => {
+    setOther((prev) => prev.map((t, j) => (j === i ? text : t)))
+    // Typing an answer picks "Other" so the text counts.
+    if (questions[i].options.length && text && !picked[i].includes(OTHER)) toggle(i, OTHER)
+  }
+
+  const done = !!item.resolved || sent
+  return (
+    <div className={`permission question ${item.resolved ? 'resolved' : ''}`}>
+      <div className="permission-title">{item.title}</div>
+      {questions.map((q, i) => (
+        <div key={i} className="question-block">
+          {q.header && <div className="question-header">{q.header}</div>}
+          <div className="question-text">{q.question}</div>
+          {q.multiSelect && !done && <div className="question-hint">Pick any that apply.</div>}
+          {q.options.length > 0 && (
+            <div className="question-options">
+              {q.options.map((o) => (
+                <button
+                  key={o.label}
+                  className={`question-option ${picked[i].includes(o.label) ? 'picked' : ''}`}
+                  disabled={done}
+                  onClick={() => toggle(i, o.label)}
+                >
+                  <span className="question-mark">{q.multiSelect ? (picked[i].includes(o.label) ? '☑' : '☐') : (picked[i].includes(o.label) ? '◉' : '○')}</span>
+                  <span className="question-option-body">
+                    <span className="question-option-label">{o.label}</span>
+                    {o.description && <span className="question-option-desc">{o.description}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!done && (
+            <div className={`question-other ${picked[i].includes(OTHER) ? 'picked' : ''}`}>
+              {q.options.length > 0 && (
+                <button className="question-mark" onClick={() => toggle(i, OTHER)} title="Answer in your own words">
+                  {q.multiSelect ? (picked[i].includes(OTHER) ? '☑' : '☐') : (picked[i].includes(OTHER) ? '◉' : '○')}
+                </button>
+              )}
+              <input
+                className="question-input"
+                placeholder={q.options.length ? 'Other: type your own answer' : 'Type your answer'}
+                value={other[i]}
+                onChange={(e) => type(i, e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') submit() }}
+              />
+            </div>
+          )}
+        </div>
+      ))}
+      {item.resolved ? (
+        <div className="permission-result">{item.resolved}</div>
+      ) : (
+        <div className="permission-actions">
+          <button className="perm-btn allow" disabled={sent || !complete} onClick={submit}>Submit</button>
+          {item.options.map((o) => (
+            <button key={o.id} className={`perm-btn ${o.kind}`} disabled={sent} onClick={() => decline(o.id)}>
               {o.label}
             </button>
           ))}
