@@ -8,6 +8,14 @@ on:
   # Every PR, including ones stacked on another PR's branch, gets a Windows
   # installer artifact to try.
   pull_request:
+  # Release without pushing a tag: Actions > Build > Run workflow on main.
+  # The release job creates the tag (v + package.json version) itself.
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a GitHub release for the package.json version'
+        type: boolean
+        default: true
 
 jobs:
   check:
@@ -67,10 +75,25 @@ jobs:
     name: Release
     needs: [build-windows]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main')
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the tag
+        id: tag
+        shell: bash
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && git ls-remote --exit-code --tags origin "refs/tags/$version" >/dev/null; then
+            echo "::error::$version already exists; bump package.json first"; exit 1
+          fi
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -83,6 +106,8 @@ jobs:
             artifacts/tri-agent-windows-installer/*.exe
             artifacts/tri-agent-windows-installer/*.blockmap
             artifacts/tri-agent-windows-installer/latest.yml
+          tag_name: ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
